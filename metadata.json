@@ -1,0 +1,6 @@
+{
+  "name": "Tu Camino SV",
+  "description": "Comparte tu ubicación en tiempo real mediante código y enlace privado con consumo mínimo de datos y guía directa en mapa.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

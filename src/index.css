@@ -1,0 +1,107 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("./assets/fonts/space_grotesk.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("./assets/fonts/plus_jakarta_sans.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  --bg: #f4f7fb;
+  --surface: #ffffff;
+  --surface-variant: #e6eef6;
+  --on-surface: #0f172a;
+  --on-surface-variant: #475569;
+  --primary: #008f7a;
+  --on-primary: #ffffff;
+  --primary-container: #c9f7ee;
+  --on-primary-container: #0b1320;
+  --secondary: #0284c7;
+  --tertiary: #f59e0b;
+  --error: #ef4444;
+  --outline: #cbd5e1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1320;
+    --surface: #131f33;
+    --surface-variant: #1b2b44;
+    --on-surface: #f1f5f9;
+    --on-surface-variant: #94a3b8;
+    --primary: #00d1b2;
+    --on-primary: #0b1320;
+    --primary-container: #063d36;
+    --on-primary-container: #c9f7ee;
+    --secondary: #38bdf8;
+    --tertiary: #f59e0b;
+    --error: #ef4444;
+    --outline: #243550;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--on-surface);
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Space Grotesk", system-ui, -apple-system, sans-serif;
+}
+
+.font-mono-code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Clean Leaflet container styling matching theme */
+.leaflet-container {
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  background-color: var(--bg);
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  opacity: 0.75;
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.user-dot-pulse {
+  animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+}
