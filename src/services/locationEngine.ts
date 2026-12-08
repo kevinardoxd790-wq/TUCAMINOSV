@@ -143,7 +143,7 @@ export function watchGpsPosition(
       const accuracyImproved =
         acc < lastEmittedAccuracy * 0.75 || (acc <= 40 && lastEmittedAccuracy > 60);
 
-      if (!accuracyImproved && lastEmitMs > 0 && now - lastEmitMs < 1_200) {
+      if (!accuracyImproved && lastEmitMs > 0 && now - lastEmitMs < 250) {
         return;
       }
 
