@@ -18,7 +18,7 @@ const KEYS = {
 export function getOptimizationSettings(): OptimizationSettings {
   const rawMode = localStorage.getItem(KEYS.ECO_MODE);
   const ecoMode =
-    rawMode && rawMode in EcoDataMode ? (rawMode as EcoDataMode) : EcoDataMode.EXTREME;
+    rawMode && rawMode in EcoDataMode ? (rawMode as EcoDataMode) : EcoDataMode.LIVE;
   const offlineMapCacheOnly = localStorage.getItem(KEYS.CACHE_ONLY) === "true";
   return { ecoMode, offlineMapCacheOnly };
 }

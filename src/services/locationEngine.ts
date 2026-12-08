@@ -1,4 +1,4 @@
-import { EcoDataMode, ECO_DATA_MODES, GpsReading } from "../types/beacon";
+import { EcoDataMode, GpsReading } from "../types/beacon";
 
 export function isGeolocationSupported(): boolean {
   return typeof navigator !== "undefined" && "geolocation" in navigator;
@@ -110,7 +110,7 @@ export function requestSingleGpsPosition(): Promise<GpsReading> {
 }
 
 export function watchGpsPosition(
-  ecoMode: EcoDataMode,
+  _ecoMode: EcoDataMode,
   onReading: (reading: GpsReading) => void,
   onError: (message: string) => void
 ): () => void {
@@ -119,7 +119,6 @@ export function watchGpsPosition(
     return () => {};
   }
 
-  const cfg = ECO_DATA_MODES[ecoMode];
   let lastEmitMs = 0;
   let lastEmittedAccuracy = Infinity;
 
@@ -129,21 +128,22 @@ export function watchGpsPosition(
       const reading = toReading(pos);
       const acc = reading.accuracyM > 0 ? reading.accuracyM : 9999;
 
-      // Ignore sudden bogus coarse cell/IP jumps when we already have a recent accurate GPS lock
+      // Ignore brief bogus coarse cell/IP spikes if we recently had a tight GPS lock
       if (
         lastEmitMs > 0 &&
-        now - lastEmitMs < 20_000 &&
+        now - lastEmitMs < 10_000 &&
         lastEmittedAccuracy <= 60 &&
-        acc > 500
+        acc > 800
       ) {
         return;
       }
 
-      // Never throttle if accuracy improved meaningfully (e.g. IP fallback -> real GPS lock)
+      // Emit at least every 1.2s locally so the user sees smooth real-time movement on the map,
+      // or immediately whenever accuracy improves meaningfully.
       const accuracyImproved =
         acc < lastEmittedAccuracy * 0.75 || (acc <= 40 && lastEmittedAccuracy > 60);
 
-      if (!accuracyImproved && lastEmitMs > 0 && now - lastEmitMs < cfg.fastestIntervalMs) {
+      if (!accuracyImproved && lastEmitMs > 0 && now - lastEmitMs < 1_200) {
         return;
       }
 
@@ -158,7 +158,7 @@ export function watchGpsPosition(
     },
     {
       enableHighAccuracy: true,
-      timeout: 18_000,
+      timeout: 15_000,
       maximumAge: 0,
     }
   );

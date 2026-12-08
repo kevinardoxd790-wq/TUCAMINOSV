@@ -122,6 +122,13 @@ export function useTuCaminoStore() {
   const lastTrackedSeqRef = useRef(0);
   const currentSeqRef = useRef(prefs.getActiveBroadcast()?.seq ?? 1);
   const lastPublishedReadingRef = useRef<GpsReading | null>(broadcast.lastReading);
+  const lastGpsUpdateAtRef = useRef<number>(0);
+  const isPublishingRef = useRef(false);
+  const pendingPublishRef = useRef<{ code: string; reading: GpsReading } | null>(null);
+  const broadcastStatusRef = useRef(broadcast.status);
+  broadcastStatusRef.current = broadcast.status;
+  const activeBroadcastCodeRef = useRef(broadcast.activeCode);
+  activeBroadcastCodeRef.current = broadcast.activeCode;
   const routeCacheRef = useRef<Map<string, ActiveRoute>>(new Map());
   const routeCalcIdRef = useRef(0);
   const searchIdRef = useRef(0);
@@ -140,6 +147,7 @@ export function useTuCaminoStore() {
         void requestSingleGpsPosition()
           .then((reading) => {
             if (!active) return;
+            lastGpsUpdateAtRef.current = Date.now();
             setMyLocation(reading);
             setHasLocationPermission(true);
             setGpsError(null);
@@ -154,12 +162,13 @@ export function useTuCaminoStore() {
     };
   }, []);
 
-  // Watch GPS continuously when permission is granted (or once first location arrives)
+  // Watch GPS continuously when permission is granted + watchdog poll so movement never stalls
   useEffect(() => {
     if (!hasLocationPermission) return;
     const stopWatch = watchGpsPosition(
       optimizationSettings.ecoMode,
       (reading) => {
+        lastGpsUpdateAtRef.current = Date.now();
         setMyLocation(reading);
         setGpsError(null);
       },
@@ -168,8 +177,43 @@ export function useTuCaminoStore() {
         setBroadcast((prev) => ({ ...prev, errorMessage: errMsg }));
       }
     );
-    return stopWatch;
-  }, [hasLocationPermission, optimizationSettings.ecoMode]);
+
+    const watchdog = window.setInterval(() => {
+      const isActivelyUsingGps =
+        broadcastStatusRef.current === BeaconStatus.LIVE ||
+        firstPersonMode ||
+        activeCode !== null ||
+        selectedPlace !== null;
+      if (!isActivelyUsingGps) return;
+      if (Date.now() - lastGpsUpdateAtRef.current < 3800) return;
+
+      if ("geolocation" in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            lastGpsUpdateAtRef.current = Date.now();
+            setMyLocation({
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracyM: pos.coords.accuracy ?? 0,
+              speedMps: pos.coords.speed ?? 0,
+              bearingDeg: pos.coords.heading ?? 0,
+              timestampMs: pos.timestamp || Date.now(),
+            });
+            setGpsError(null);
+          },
+          () => {
+            // Ignore timeout on background watchdog tick
+          },
+          { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+        );
+      }
+    }, 3500);
+
+    return () => {
+      stopWatch();
+      window.clearInterval(watchdog);
+    };
+  }, [hasLocationPermission, optimizationSettings.ecoMode, firstPersonMode, activeCode, selectedPlace]);
 
   // Subscribe to phone compass heading for rotating first-person camera & sky-blue arrow
   useEffect(() => {
@@ -247,10 +291,56 @@ export function useTuCaminoStore() {
     }
   }, []);
 
-  // Broadcast loop: publish position delta when movement exceeds ecoMode threshold
+  const flushPublishQueue = useCallback(() => {
+    if (isPublishingRef.current) return;
+    const nextJob = pendingPublishRef.current;
+    if (!nextJob) return;
+    if (
+      activeBroadcastCodeRef.current !== nextJob.code ||
+      broadcastStatusRef.current !== BeaconStatus.LIVE
+    ) {
+      pendingPublishRef.current = null;
+      return;
+    }
+
+    pendingPublishRef.current = null;
+    isPublishingRef.current = true;
+    const nextSeq = currentSeqRef.current + 1;
+
+    void relay
+      .publishPositionDelta(nextJob.code, nextJob.reading, nextSeq)
+      .then((bytes) => {
+        currentSeqRef.current = nextSeq;
+        lastPublishedReadingRef.current = nextJob.reading;
+        setBroadcast((b) =>
+          b.activeCode === nextJob.code ? { ...b, lastReading: nextJob.reading } : b
+        );
+        setTelemetry((t) => ({
+          ...t,
+          bytesSent: t.bytesSent + bytes,
+          updatesPublished: t.updatesPublished + 1,
+        }));
+      })
+      .catch(() => {
+        // Retry cleanly on next GPS reading
+      })
+      .finally(() => {
+        isPublishingRef.current = false;
+        if (pendingPublishRef.current) {
+          flushPublishQueue();
+        }
+      });
+  }, []);
+
+  // Broadcast loop: queue serialized position delta when moving or after heartbeat interval
   useEffect(() => {
     const code = broadcast.activeCode;
-    if (!code || broadcast.status !== BeaconStatus.LIVE || !myLocation) return;
+    if (!code || broadcast.status !== BeaconStatus.LIVE || !myLocation) {
+      if (!code || broadcast.status !== BeaconStatus.LIVE) {
+        pendingPublishRef.current = null;
+      }
+      return;
+    }
 
     const prev = lastPublishedReadingRef.current;
     const ecoCfg = ECO_DATA_MODES[optimizationSettings.ecoMode];
@@ -259,10 +349,11 @@ export function useTuCaminoStore() {
       ? true
       : (() => {
           const movedMeters = distanceMeters(prev.lat, prev.lng, myLocation.lat, myLocation.lng);
-          const timeElapsed = myLocation.timestampMs - prev.timestampMs;
+          const timeElapsed = Date.now() - prev.timestampMs;
           return (
             movedMeters >= ecoCfg.minDisplacementMeters ||
-            (movedMeters >= 5 && timeElapsed >= ecoCfg.minIntervalMs * 3)
+            (movedMeters >= 2 && timeElapsed >= ecoCfg.minIntervalMs) ||
+            timeElapsed >= Math.max(12_000, ecoCfg.minIntervalMs * 2)
           );
         })();
 
@@ -274,30 +365,9 @@ export function useTuCaminoStore() {
       return;
     }
 
-    const nextSeq = currentSeqRef.current + 1;
-    let cancelled = false;
-
-    void relay
-      .publishPositionDelta(code, myLocation, nextSeq)
-      .then((bytes) => {
-        if (cancelled) return;
-        currentSeqRef.current = nextSeq;
-        lastPublishedReadingRef.current = myLocation;
-        setBroadcast((b) => ({ ...b, lastReading: myLocation }));
-        setTelemetry((t) => ({
-          ...t,
-          bytesSent: t.bytesSent + bytes,
-          updatesPublished: t.updatesPublished + 1,
-        }));
-      })
-      .catch(() => {
-        // Retry on next movement reading
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [myLocation, broadcast.activeCode, broadcast.status, optimizationSettings.ecoMode]);
+    pendingPublishRef.current = { code, reading: myLocation };
+    flushPublishQueue();
+  }, [myLocation, broadcast.activeCode, broadcast.status, optimizationSettings.ecoMode, flushPublishQueue]);
 
   // Subscribe to tracked beacon by shareCode
   useEffect(() => {
@@ -364,8 +434,8 @@ export function useTuCaminoStore() {
     const needsRecalc =
       !activeRoute ||
       activeRoute.travelMode !== travelMode ||
-      distanceMeters(activeRoute.destLat, activeRoute.destLng, dest.lat, dest.lng) > 45 ||
-      minDistanceToRouteMeters(myLocation.lat, myLocation.lng, activeRoute) > 55;
+      distanceMeters(activeRoute.destLat, activeRoute.destLng, dest.lat, dest.lng) > 10 ||
+      minDistanceToRouteMeters(myLocation.lat, myLocation.lng, activeRoute) > 35;
 
     if (!needsRecalc) {
       setTrafficAlert(evaluateTrafficRules(myLocation, activeRoute, travelMode));

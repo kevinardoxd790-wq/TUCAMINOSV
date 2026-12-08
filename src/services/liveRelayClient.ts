@@ -236,7 +236,9 @@ export async function fetchLatestBeaconByCode(rawCode: string): Promise<LiveBeac
   const code = normalizeCode(rawCode);
   if (!code) throw new Error("Código de ubicación inválido.");
   const topic = await deriveTopic(code);
-  const resp = await fetch(`${RELAY_BASE_HTTPS}/${topic}/json?poll=1&since=12h`);
+  const resp = await fetch(`${RELAY_BASE_HTTPS}/${topic}/json?poll=1&since=12h`, {
+    cache: "no-store",
+  });
   if (!resp.ok) {
     throw new Error(`Error consultando ubicación (${resp.status})`);
   }
@@ -260,15 +262,31 @@ export function subscribeBeaconByCode(
   let closed = false;
   let socket: WebSocket | null = null;
   let reconnectTimer: number | null = null;
+  let pollTimer: number | null = null;
   let latestSeq = 0;
   let latestUpdatedAt = 0;
 
   const emitIfNewer = (candidate: LiveBeacon) => {
     if (candidate.shareCode.toUpperCase() !== code) return;
-    if (candidate.seq > latestSeq || candidate.updatedAtMs > latestUpdatedAt) {
+    const moved =
+      candidate.seq > latestSeq ||
+      candidate.updatedAtMs > latestUpdatedAt;
+    if (moved) {
       latestSeq = Math.max(latestSeq, candidate.seq);
       latestUpdatedAt = Math.max(latestUpdatedAt, candidate.updatedAtMs);
       callbacks.onBeacon(candidate);
+    }
+  };
+
+  const pollOnce = async () => {
+    if (closed) return;
+    try {
+      const latest = await fetchLatestBeaconByCode(code);
+      if (!closed && latest) {
+        emitIfNewer(latest);
+      }
+    } catch {
+      // Keep running quietly; WebSocket / next poll will recover
     }
   };
 
@@ -289,6 +307,11 @@ export function subscribeBeaconByCode(
       }
       return;
     }
+
+    // Reliable 4s HTTP poll backup ensures receiver sees movement even if WebSocket stalls on mobile networks
+    pollTimer = window.setInterval(() => {
+      void pollOnce();
+    }, 4000);
 
     const topic = await deriveTopic(code);
     const wsBase = RELAY_BASE_HTTPS.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
@@ -315,12 +338,7 @@ export function subscribeBeaconByCode(
         if (closed) return;
         reconnectTimer = window.setTimeout(async () => {
           if (closed) return;
-          try {
-            const latest = await fetchLatestBeaconByCode(code);
-            if (!closed && latest) emitIfNewer(latest);
-          } catch {
-            // Keep reconnecting silently
-          }
+          await pollOnce();
           connectWs();
         }, 3500);
       };
@@ -335,6 +353,9 @@ export function subscribeBeaconByCode(
     closed = true;
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
+    }
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
     }
     if (socket) {
       try {

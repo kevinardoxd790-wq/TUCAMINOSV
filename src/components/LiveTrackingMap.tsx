@@ -392,40 +392,47 @@ export function LiveTrackingMap({
     }
   }, [myLocation, compassHeading, targetBeacon, selectedPlace, activeRoute]);
 
-  // Auto-center map onto user's real GPS location the moment it first arrives
+  // Continuously follow user's real GPS movement in 2D mode (unless user manually panned or a target is active)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !myLocation || hasAutoCenteredOnUserRef.current) return;
-    hasAutoCenteredOnUserRef.current = true;
+    if (!map || !myLocation) return;
 
-    if (firstPersonMode) return; // 1st-person effect handles centering below
-    if (targetBeacon || selectedPlace) {
-      // Fit both real user location and destination together
-      const targetPos: [number, number] | null =
-        targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
-          ? [targetBeacon.lng, targetBeacon.lat]
-          : selectedPlace
-            ? [selectedPlace.lng, selectedPlace.lat]
-            : null;
-      if (targetPos) {
-        const bounds = new maplibregl.LngLatBounds(
-          [myLocation.lng, myLocation.lat],
-          [myLocation.lng, myLocation.lat]
-        ).extend(targetPos);
-        map.fitBounds(bounds, {
-          padding: { top: 90, bottom: 85, left: 50, right: 50 },
-          maxZoom: 16,
-          duration: 500,
-        });
-        return;
+    if (!hasAutoCenteredOnUserRef.current) {
+      hasAutoCenteredOnUserRef.current = true;
+      if (firstPersonMode) return;
+      if (targetBeacon || selectedPlace) {
+        const targetPos: [number, number] | null =
+          targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+            ? [targetBeacon.lng, targetBeacon.lat]
+            : selectedPlace
+              ? [selectedPlace.lng, selectedPlace.lat]
+              : null;
+        if (targetPos) {
+          const bounds = new maplibregl.LngLatBounds(
+            [myLocation.lng, myLocation.lat],
+            [myLocation.lng, myLocation.lat]
+          ).extend(targetPos);
+          map.fitBounds(bounds, {
+            padding: { top: 90, bottom: 85, left: 50, right: 50 },
+            maxZoom: 16,
+            duration: 500,
+          });
+          return;
+        }
       }
+
+      map.easeTo({
+        center: [myLocation.lng, myLocation.lat],
+        zoom: 16,
+        duration: 550,
+      });
+      return;
     }
 
-    map.easeTo({
-      center: [myLocation.lng, myLocation.lat],
-      zoom: 16,
-      duration: 550,
-    });
+    // Keep centering on the user as they move in 2D mode when idle or sharing
+    if (!firstPersonMode && !userInteractingRef.current && !targetBeacon && !selectedPlace) {
+      map.panTo([myLocation.lng, myLocation.lat], { duration: 450 });
+    }
   }, [myLocation, targetBeacon, selectedPlace, firstPersonMode]);
 
   // First-person camera tracking: rotate view with arrow & tilt 3D perspective
@@ -511,7 +518,7 @@ export function LiveTrackingMap({
     userInteractingRef.current = false;
   }, [firstPersonMode]);
 
-  // Auto-frame when target code/place first loads (if in 2D)
+  // Follow live target beacon when receiver tracks someone in 2D mode (and not manually panned)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || firstPersonMode) return;
@@ -519,8 +526,6 @@ export function LiveTrackingMap({
     const frameKey = `${targetBeacon?.shareCode ?? ""}|${
       selectedPlace ? `${selectedPlace.lat},${selectedPlace.lng}` : ""
     }`;
-    if (frameKey === "|" || lastAutoFramedKeyRef.current === frameKey) return;
-    lastAutoFramedKeyRef.current = frameKey;
 
     const targetPos: [number, number] | null =
       targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
@@ -529,10 +534,44 @@ export function LiveTrackingMap({
           ? [selectedPlace.lng, selectedPlace.lat]
           : null;
 
-    if (targetPos) {
-      map.easeTo({ center: targetPos, zoom: 15.5, duration: 500 });
+    if (!targetPos) return;
+
+    if (frameKey !== "|" && lastAutoFramedKeyRef.current !== frameKey) {
+      lastAutoFramedKeyRef.current = frameKey;
+      userInteractingRef.current = false;
+      if (myLocation) {
+        const bounds = new maplibregl.LngLatBounds(
+          [myLocation.lng, myLocation.lat],
+          [myLocation.lng, myLocation.lat]
+        ).extend(targetPos);
+        map.fitBounds(bounds, {
+          padding: { top: 90, bottom: 85, left: 50, right: 50 },
+          maxZoom: 16,
+          duration: 500,
+        });
+      } else {
+        map.easeTo({ center: targetPos, zoom: 16, duration: 500 });
+      }
+      return;
     }
-  }, [targetBeacon, selectedPlace, firstPersonMode]);
+
+    // Smoothly follow moving targetBeacon unless user manually panned away
+    if (targetBeacon && !userInteractingRef.current) {
+      if (!myLocation) {
+        map.panTo(targetPos, { duration: 450 });
+      } else if (!map.getBounds().contains(targetPos)) {
+        const bounds = new maplibregl.LngLatBounds(
+          [myLocation.lng, myLocation.lat],
+          [myLocation.lng, myLocation.lat]
+        ).extend(targetPos);
+        map.fitBounds(bounds, {
+          padding: { top: 90, bottom: 85, left: 50, right: 50 },
+          maxZoom: 16,
+          duration: 450,
+        });
+      }
+    }
+  }, [targetBeacon, selectedPlace, firstPersonMode, myLocation]);
 
   // Recenter button centers directly on user's real GPS (or 1st-person follow)
   useEffect(() => {
