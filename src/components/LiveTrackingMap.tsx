@@ -120,6 +120,7 @@ interface LiveTrackingMapProps {
   firstPersonMode: boolean;
   offlineCacheOnly: boolean;
   recenterSignal: number;
+  fitRouteSignal: number;
   precacheSignal: number;
   zoomInSignal: number;
   zoomOutSignal: number;
@@ -139,6 +140,7 @@ export function LiveTrackingMap({
   firstPersonMode,
   offlineCacheOnly,
   recenterSignal,
+  fitRouteSignal,
   precacheSignal,
   zoomInSignal,
   zoomOutSignal,
@@ -152,7 +154,9 @@ export function LiveTrackingMap({
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const targetMarkerRef = useRef<maplibregl.Marker | null>(null);
   const lastAutoFramedKeyRef = useRef<string>("");
+  const hasAutoCenteredOnUserRef = useRef(false);
   const userInteractingRef = useRef(false);
+  const firstPersonZoomRef = useRef(17.3);
 
   const onMapTapRef = useRef(onMapTap);
   onMapTapRef.current = onMapTap;
@@ -249,6 +253,10 @@ export function LiveTrackingMap({
     });
 
     map.on("click", (e: maplibregl.MapMouseEvent) => {
+      const targetEl = e.originalEvent?.target as HTMLElement | null;
+      if (targetEl?.closest(".maplibregl-marker, .maplibregl-popup")) {
+        return;
+      }
       onMapTapRef.current(e.lngLat.lat, e.lngLat.lng);
     });
 
@@ -325,12 +333,10 @@ export function LiveTrackingMap({
 
     const heading = getActiveHeading();
 
-    // Sky-blue user arrow (always shown when GPS available, or at San Salvador start if previewing route)
+    // Sky-blue user arrow (ONLY shown at real GPS location, never at a guessed fallback)
     const arrowPos: [number, number] | null = myLocation
       ? [myLocation.lng, myLocation.lat]
-      : activeRoute && activeRoute.points.length >= 2
-        ? [activeRoute.points[0].lng, activeRoute.points[0].lat]
-        : null;
+      : null;
 
     if (arrowPos) {
       if (!userMarkerRef.current) {
@@ -386,31 +392,64 @@ export function LiveTrackingMap({
     }
   }, [myLocation, compassHeading, targetBeacon, selectedPlace, activeRoute]);
 
+  // Auto-center map onto user's real GPS location the moment it first arrives
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !myLocation || hasAutoCenteredOnUserRef.current) return;
+    hasAutoCenteredOnUserRef.current = true;
+
+    if (firstPersonMode) return; // 1st-person effect handles centering below
+    if (targetBeacon || selectedPlace) {
+      // Fit both real user location and destination together
+      const targetPos: [number, number] | null =
+        targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+          ? [targetBeacon.lng, targetBeacon.lat]
+          : selectedPlace
+            ? [selectedPlace.lng, selectedPlace.lat]
+            : null;
+      if (targetPos) {
+        const bounds = new maplibregl.LngLatBounds(
+          [myLocation.lng, myLocation.lat],
+          [myLocation.lng, myLocation.lat]
+        ).extend(targetPos);
+        map.fitBounds(bounds, {
+          padding: { top: 90, bottom: 85, left: 50, right: 50 },
+          maxZoom: 16,
+          duration: 500,
+        });
+        return;
+      }
+    }
+
+    map.easeTo({
+      center: [myLocation.lng, myLocation.lat],
+      zoom: 16,
+      duration: 550,
+    });
+  }, [myLocation, targetBeacon, selectedPlace, firstPersonMode]);
+
   // First-person camera tracking: rotate view with arrow & tilt 3D perspective
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !firstPersonMode || userInteractingRef.current) return;
 
-    const focusPoint: [number, number] | null = myLocation
+    const currentCenter = map.getCenter();
+    const focusPoint: [number, number] = myLocation
       ? [myLocation.lng, myLocation.lat]
-      : activeRoute && activeRoute.points.length >= 2
-        ? [activeRoute.points[0].lng, activeRoute.points[0].lat]
-        : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
-          ? [targetBeacon.lng, targetBeacon.lat]
-          : selectedPlace
-            ? [selectedPlace.lng, selectedPlace.lat]
-            : null;
-
-    if (!focusPoint) return;
+      : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+        ? [targetBeacon.lng, targetBeacon.lat]
+        : selectedPlace
+          ? [selectedPlace.lng, selectedPlace.lat]
+          : [currentCenter.lng, currentCenter.lat];
 
     const heading = getActiveHeading();
     map.easeTo({
       center: focusPoint,
-      zoom: 17.3,
+      zoom: firstPersonZoomRef.current,
       pitch: 62,
       bearing: heading,
       padding: { top: 95, bottom: 75, left: 20, right: 20 },
-      duration: 240,
+      duration: 200,
       easing: (t: number) => t,
     });
   }, [firstPersonMode, myLocation, compassHeading, activeRoute, targetBeacon, selectedPlace]);
@@ -495,26 +534,25 @@ export function LiveTrackingMap({
     }
   }, [targetBeacon, selectedPlace, firstPersonMode]);
 
-  // Recenter button re-locks 1st person or frames overview
+  // Recenter button centers directly on user's real GPS (or 1st-person follow)
   useEffect(() => {
     if (recenterSignal <= 0 || !mapRef.current) return;
     userInteractingRef.current = false;
     const map = mapRef.current;
     const heading = getActiveHeading();
+    const cur = map.getCenter();
 
     if (firstPersonMode) {
       const focusPoint: [number, number] = myLocation
         ? [myLocation.lng, myLocation.lat]
-        : activeRoute && activeRoute.points.length >= 2
-          ? [activeRoute.points[0].lng, activeRoute.points[0].lat]
-          : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
-            ? [targetBeacon.lng, targetBeacon.lat]
-            : selectedPlace
-              ? [selectedPlace.lng, selectedPlace.lat]
-              : [DEFAULT_LNG, DEFAULT_LAT];
+        : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+          ? [targetBeacon.lng, targetBeacon.lat]
+          : selectedPlace
+            ? [selectedPlace.lng, selectedPlace.lat]
+            : [cur.lng, cur.lat];
       map.easeTo({
         center: focusPoint,
-        zoom: 17.3,
+        zoom: firstPersonZoomRef.current,
         pitch: 62,
         bearing: heading,
         padding: { top: 95, bottom: 75, left: 20, right: 20 },
@@ -530,7 +568,7 @@ export function LiveTrackingMap({
             : [DEFAULT_LNG, DEFAULT_LAT];
       map.easeTo({
         center,
-        zoom: 15.5,
+        zoom: 16,
         pitch: 0,
         bearing: 0,
         padding: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -539,15 +577,65 @@ export function LiveTrackingMap({
     }
   }, [recenterSignal]);
 
-  // Zoom +/-
+  // Fit-route button ("Enfocar") frames full route between real user location and destination
+  useEffect(() => {
+    if (fitRouteSignal <= 0 || !mapRef.current) return;
+    const map = mapRef.current;
+    userInteractingRef.current = false;
+
+    const targetPos: [number, number] | null =
+      targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+        ? [targetBeacon.lng, targetBeacon.lat]
+        : selectedPlace
+          ? [selectedPlace.lng, selectedPlace.lat]
+          : null;
+    const myPos: [number, number] | null = myLocation
+      ? [myLocation.lng, myLocation.lat]
+      : null;
+
+    const allPts: [number, number][] = [];
+    if (myPos) allPts.push(myPos);
+    if (targetPos) allPts.push(targetPos);
+    if (activeRoute && activeRoute.points.length >= 2) {
+      allPts.push([activeRoute.points[0].lng, activeRoute.points[0].lat]);
+      const mid = activeRoute.points[Math.floor(activeRoute.points.length / 2)];
+      allPts.push([mid.lng, mid.lat]);
+      const last = activeRoute.points[activeRoute.points.length - 1];
+      allPts.push([last.lng, last.lat]);
+    }
+
+    if (allPts.length >= 2) {
+      const bounds = allPts.reduce(
+        (b, coord) => b.extend(coord),
+        new maplibregl.LngLatBounds(allPts[0], allPts[0])
+      );
+      map.fitBounds(bounds, {
+        padding: { top: 90, bottom: 85, left: 50, right: 50 },
+        maxZoom: 16,
+        pitch: firstPersonMode ? 45 : 0,
+        bearing: 0,
+        duration: 500,
+      });
+    } else if (targetPos || myPos) {
+      map.easeTo({
+        center: targetPos || myPos || [DEFAULT_LNG, DEFAULT_LAT],
+        zoom: 16,
+        duration: 450,
+      });
+    }
+  }, [fitRouteSignal]);
+
+  // Zoom +/- (tracks firstPersonZoomRef so 3D compass loop preserves user zoom)
   useEffect(() => {
     if (zoomInSignal > 0 && mapRef.current) {
+      firstPersonZoomRef.current = Math.min(20, firstPersonZoomRef.current + 1);
       mapRef.current.zoomIn({ duration: 220 });
     }
   }, [zoomInSignal]);
 
   useEffect(() => {
     if (zoomOutSignal > 0 && mapRef.current) {
+      firstPersonZoomRef.current = Math.max(11, firstPersonZoomRef.current - 1);
       mapRef.current.zoomOut({ duration: 220 });
     }
   }, [zoomOutSignal]);

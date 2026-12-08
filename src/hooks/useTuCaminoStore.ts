@@ -24,8 +24,6 @@ import * as prefs from "../services/dataPreferences";
 import * as relay from "../services/liveRelayClient";
 import {
   BUILT_IN_PLACES,
-  DEFAULT_LAT,
-  DEFAULT_LNG,
   filterBuiltInPlaces,
   searchOnlineInElSalvador,
 } from "../services/elSalvadorPlaces";
@@ -54,6 +52,8 @@ import {
 export function useTuCaminoStore() {
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
   const [myLocation, setMyLocation] = useState<GpsReading | null>(null);
+  const [isRequestingGps, setIsRequestingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
   const [optimizationSettings, setOptimizationSettings] = useState<OptimizationSettings>(() =>
     prefs.getOptimizationSettings()
   );
@@ -128,22 +128,43 @@ export function useTuCaminoStore() {
   const arrivedAnnouncedRef = useRef(false);
   const lastAnnouncedRouteKeyRef = useRef("");
 
-  // Check initial browser geolocation permission
+  // Check initial browser geolocation permission and immediately grab real GPS fix
   useEffect(() => {
-    void checkGeolocationPermission().then((granted) => {
-      if (granted) setHasLocationPermission(true);
+    let active = true;
+    void checkGeolocationPermission().then((state) => {
+      if (!active) return;
+      if (state === "granted") {
+        setHasLocationPermission(true);
+      }
+      if (state !== "denied") {
+        void requestSingleGpsPosition()
+          .then((reading) => {
+            if (!active) return;
+            setMyLocation(reading);
+            setHasLocationPermission(true);
+            setGpsError(null);
+          })
+          .catch(() => {
+            // Silent on auto-mount if user hasn't clicked GPS button yet
+          });
+      }
     });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Watch GPS when permission granted
+  // Watch GPS continuously when permission is granted (or once first location arrives)
   useEffect(() => {
     if (!hasLocationPermission) return;
     const stopWatch = watchGpsPosition(
       optimizationSettings.ecoMode,
       (reading) => {
         setMyLocation(reading);
+        setGpsError(null);
       },
       (errMsg) => {
+        setGpsError(errMsg);
         setBroadcast((prev) => ({ ...prev, errorMessage: errMsg }));
       }
     );
@@ -202,21 +223,27 @@ export function useTuCaminoStore() {
     }
   }, [voiceEnabled, activeRoute, trafficAlert, myLocation]);
 
-  // Request GPS & Compass permission explicitly
-  const requestLocationPermission = useCallback(async () => {
+  // Request GPS & Compass permission explicitly (returns latest reading or null)
+  const requestLocationPermission = useCallback(async (): Promise<GpsReading | null> => {
     unlockVoiceAudio();
     void requestCompassPermission();
+    setIsRequestingGps(true);
+    setGpsError(null);
     try {
       const reading = await requestSingleGpsPosition();
       setMyLocation(reading);
       setHasLocationPermission(true);
+      setIsRequestingGps(false);
+      setGpsError(null);
       setBroadcast((prev) => ({ ...prev, errorMessage: null }));
+      return reading;
     } catch (err) {
-      setBroadcast((prev) => ({
-        ...prev,
-        errorMessage:
-          err instanceof Error ? err.message : "Activa el permiso de ubicación en tu navegador.",
-      }));
+      const msg =
+        err instanceof Error ? err.message : "Activa el permiso de ubicación en tu navegador.";
+      setIsRequestingGps(false);
+      setGpsError(msg);
+      setBroadcast((prev) => ({ ...prev, errorMessage: msg }));
+      return null;
     }
   }, []);
 
@@ -323,7 +350,7 @@ export function useTuCaminoStore() {
           ? { lat: selectedPlace.lat, lng: selectedPlace.lng }
           : null;
 
-    if (!dest) {
+    if (!dest || !myLocation) {
       setActiveRoute(null);
       setTrafficAlert(null);
       setRouteError(null);
@@ -331,14 +358,14 @@ export function useTuCaminoStore() {
       return;
     }
 
-    const originLat = myLocation?.lat ?? DEFAULT_LAT;
-    const originLng = myLocation?.lng ?? DEFAULT_LNG;
+    const originLat = myLocation.lat;
+    const originLng = myLocation.lng;
 
     const needsRecalc =
       !activeRoute ||
       activeRoute.travelMode !== travelMode ||
       distanceMeters(activeRoute.destLat, activeRoute.destLng, dest.lat, dest.lng) > 45 ||
-      (myLocation !== null && minDistanceToRouteMeters(myLocation.lat, myLocation.lng, activeRoute) > 55);
+      minDistanceToRouteMeters(myLocation.lat, myLocation.lng, activeRoute) > 55;
 
     if (!needsRecalc) {
       setTrafficAlert(evaluateTrafficRules(myLocation, activeRoute, travelMode));
@@ -419,16 +446,14 @@ export function useTuCaminoStore() {
     setBroadcast((prev) => ({ ...prev, isStarting: true, errorMessage: null }));
     let initialReading = myLocation;
     if (!initialReading) {
-      try {
-        initialReading = await requestSingleGpsPosition();
-        setMyLocation(initialReading);
-        setHasLocationPermission(true);
-      } catch {
+      initialReading = await requestLocationPermission();
+      if (!initialReading) {
         setBroadcast((prev) => ({
           ...prev,
           isStarting: false,
           errorMessage:
-            "Esperando señal GPS... Permite el acceso a tu ubicación o intenta de nuevo.",
+            prev.errorMessage ||
+            "No pudimos detectar tu GPS. Permite el acceso a tu ubicación e intenta de nuevo.",
         }));
         return;
       }
@@ -468,7 +493,7 @@ export function useTuCaminoStore() {
           err instanceof Error ? err.message : "No se pudo iniciar la transmisión",
       }));
     }
-  }, [myLocation, broadcast.hostAlias, optimizationSettings.ecoMode]);
+  }, [myLocation, requestLocationPermission, broadcast.hostAlias, optimizationSettings.ecoMode]);
 
   const togglePauseSharing = useCallback(async () => {
     const code = broadcast.activeCode;
@@ -509,17 +534,15 @@ export function useTuCaminoStore() {
       );
       currentSeqRef.current = nextSeq;
       setTelemetry((t) => ({ ...t, bytesSent: t.bytesSent + bytes }));
+    } catch {
+      // Best-effort notification: still end local session so user is never stuck
+    } finally {
       lastPublishedReadingRef.current = null;
       setBroadcast((prev) => ({
         ...prev,
         activeCode: null,
         status: BeaconStatus.ENDED,
         errorMessage: null,
-      }));
-    } catch (err) {
-      setBroadcast((prev) => ({
-        ...prev,
-        errorMessage: err instanceof Error ? err.message : "Error al finalizar transmisión",
       }));
     }
   }, [broadcast.activeCode, broadcast.hostAlias, optimizationSettings.ecoMode]);
@@ -532,22 +555,28 @@ export function useTuCaminoStore() {
     }
   }, []);
 
-  const selectElSalvadorPlace = useCallback((place: ElSalvadorPlace) => {
-    unlockVoiceAudio();
-    void requestCompassPermission();
-    setActiveCode(null);
-    setInputError(null);
-    setPlaceSuggestions([]);
-    setSelectedPlace(place);
-    setFirstPersonMode(true);
-    arrivedAnnouncedRef.current = false;
-    lastAnnouncedRouteKeyRef.current = "";
-  }, []);
+  const selectElSalvadorPlace = useCallback(
+    (place: ElSalvadorPlace) => {
+      unlockVoiceAudio();
+      void requestCompassPermission();
+      if (!myLocation) {
+        void requestLocationPermission();
+      }
+      setActiveCode(null);
+      setInputError(null);
+      setPlaceSuggestions([]);
+      setSelectedPlace(place);
+      setFirstPersonMode(true);
+      arrivedAnnouncedRef.current = false;
+      lastAnnouncedRouteKeyRef.current = "";
+    },
+    [myLocation, requestLocationPermission]
+  );
 
   const selectMapCoordinates = useCallback(
     (lat: number, lng: number) => {
       selectElSalvadorPlace({
-        name: "Punto en El Salvador",
+        name: "Punto en el mapa",
         department: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
         lat,
         lng,
@@ -577,6 +606,9 @@ export function useTuCaminoStore() {
     (rawInput: string) => {
       unlockVoiceAudio();
       void requestCompassPermission();
+      if (!myLocation) {
+        void requestLocationPermission();
+      }
       const normalized = normalizeCode(rawInput);
       if (normalized) {
         setInputError(null);
@@ -586,8 +618,13 @@ export function useTuCaminoStore() {
         lastTrackedSeqRef.current = 0;
         arrivedAnnouncedRef.current = false;
         lastAnnouncedRouteKeyRef.current = "";
-        setActiveCode(normalized);
         setFirstPersonMode(true);
+        if (normalized === activeCode) {
+          setActiveCode(null);
+          window.setTimeout(() => setActiveCode(normalized), 0);
+        } else {
+          setActiveCode(normalized);
+        }
         return;
       }
 
@@ -637,7 +674,7 @@ export function useTuCaminoStore() {
         }
       });
     },
-    [selectElSalvadorPlace]
+    [selectElSalvadorPlace, myLocation, requestLocationPermission, activeCode]
   );
 
   const stopTracking = useCallback(() => {
@@ -662,24 +699,27 @@ export function useTuCaminoStore() {
   const toggleFirstPersonMode = useCallback(() => {
     unlockVoiceAudio();
     void requestCompassPermission();
+    if (!myLocation) {
+      void requestLocationPermission();
+    }
     setFirstPersonMode((prev) => !prev);
-  }, []);
+  }, [myLocation, requestLocationPermission]);
 
   const toggleVoiceEnabled = useCallback(() => {
     unlockVoiceAudio();
-    setVoiceEnabled((prev) => {
-      const next = !prev;
-      setVoiceEnabledPref(next);
-      if (next) {
-        speakWazeInstruction("Voz de navegación activada.", { force: true, interrupt: true });
-      }
-      return next;
-    });
-  }, []);
+    const next = !voiceEnabled;
+    setVoiceEnabled(next);
+    setVoiceEnabledPref(next);
+    if (next) {
+      speakWazeInstruction("Voz de navegación activada.", { force: true, interrupt: true });
+    }
+  }, [voiceEnabled]);
 
   return {
     hasLocationPermission,
     myLocation,
+    isRequestingGps,
+    gpsError,
     compassHeading,
     firstPersonMode,
     voiceEnabled,
@@ -707,6 +747,7 @@ export function useTuCaminoStore() {
       isSearchingPlaces,
     },
     requestLocationPermission,
+    dismissGpsError: () => setGpsError(null),
     toggleFirstPersonMode,
     toggleVoiceEnabled,
     updateHostAlias,

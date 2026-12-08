@@ -80,7 +80,19 @@ export function ShareTabScreen({
       await navigator.clipboard.writeText(payloadText);
       setCopiedFeedback(`Ubicación copiada: ${formattedCode}`);
     } catch {
-      setCopiedFeedback(`Código: ${formattedCode}`);
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = payloadText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        setCopiedFeedback(`Ubicación copiada: ${formattedCode}`);
+      } catch {
+        setCopiedFeedback(`Código: ${formattedCode}`);
+      }
     }
   };
 
@@ -171,35 +183,28 @@ export function ShareTabScreen({
                   </div>
                 </div>
 
-                {!hasLocationPermission ? (
-                  <button
-                    type="button"
-                    onClick={onRequestLocationPermission}
-                    className="flex h-14 w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--primary)] text-sm font-bold text-[var(--on-primary)] shadow transition hover:opacity-95"
-                  >
-                    <LocateFixed className="h-5 w-5" />
-                    <span>Empezar a compartir ubicación</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onStartSharing}
-                    disabled={broadcast.isStarting}
-                    className="flex h-14 w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--primary)] text-sm font-bold text-[var(--on-primary)] shadow transition hover:opacity-95 disabled:opacity-70"
-                  >
-                    {broadcast.isStarting ? (
-                      <>
-                        <Loader2 className="h-5 w-5 animate-spin" />
-                        <span>Generando enlace...</span>
-                      </>
-                    ) : (
-                      <>
+                <button
+                  type="button"
+                  onClick={onStartSharing}
+                  disabled={broadcast.isStarting}
+                  className="flex h-14 w-full items-center justify-center gap-2 rounded-[16px] bg-[var(--primary)] text-sm font-bold text-[var(--on-primary)] shadow transition hover:opacity-95 disabled:opacity-70"
+                >
+                  {broadcast.isStarting ? (
+                    <>
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <span>Obteniendo GPS y enlace...</span>
+                    </>
+                  ) : (
+                    <>
+                      {hasLocationPermission ? (
                         <Radio className="h-5 w-5" />
-                        <span>Empezar a compartir ubicación</span>
-                      </>
-                    )}
-                  </button>
-                )}
+                      ) : (
+                        <LocateFixed className="h-5 w-5" />
+                      )}
+                      <span>Empezar a compartir ubicación</span>
+                    </>
+                  )}
+                </button>
               </div>
             ) : (
               <div className="flex flex-col gap-4">

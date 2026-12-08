@@ -66,7 +66,10 @@ interface TrackMapTabScreenProps {
   voiceEnabled: boolean;
   optimizationSettings: OptimizationSettings;
   hasLocationPermission: boolean;
-  onRequestLocationPermission: () => void;
+  isRequestingGps: boolean;
+  gpsError: string | null;
+  onRequestLocationPermission: () => Promise<GpsReading | null>;
+  onDismissGpsError: () => void;
   onToggleFirstPerson: () => void;
   onToggleVoice: () => void;
   onQueryChanged: (q: string) => void;
@@ -92,7 +95,10 @@ export function TrackMapTabScreen({
   voiceEnabled,
   optimizationSettings,
   hasLocationPermission,
+  isRequestingGps,
+  gpsError,
   onRequestLocationPermission,
+  onDismissGpsError,
   onToggleFirstPerson,
   onToggleVoice,
   onQueryChanged,
@@ -109,7 +115,9 @@ export function TrackMapTabScreen({
 }: TrackMapTabScreenProps) {
   const [searchInput, setSearchInput] = useState("");
   const [searchExpanded, setSearchExpanded] = useState(false);
+  const [localHint, setLocalHint] = useState<string | null>(null);
   const [recenterSignal, setRecenterSignal] = useState(0);
+  const [fitRouteSignal, setFitRouteSignal] = useState(0);
   const [zoomInSignal, setZoomInSignal] = useState(0);
   const [zoomOutSignal, setZoomOutSignal] = useState(0);
 
@@ -129,6 +137,12 @@ export function TrackMapTabScreen({
     return () => window.clearTimeout(t);
   }, [tracking.showUpdatedBanner, onDismissUpdatedBanner]);
 
+  useEffect(() => {
+    if (!localHint) return;
+    const t = window.setTimeout(() => setLocalHint(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [localHint]);
+
   const targetBeacon = tracking.trackedBeacon;
   const hasActiveTarget =
     targetBeacon !== null || routing.selectedPlace !== null || tracking.activeCode !== null;
@@ -146,9 +160,22 @@ export function TrackMapTabScreen({
         setSearchInput(text);
         setSearchExpanded(false);
         onSearchCodeOrLink(text);
+      } else {
+        setLocalHint("El portapapeles está vacío.");
       }
     } catch {
-      // Clipboard read might be restricted
+      setLocalHint("Pega el código manualmente en la barra.");
+    }
+  };
+
+  const handleCenterOnMe = async () => {
+    if (!myLocation || !hasLocationPermission) {
+      const reading = await onRequestLocationPermission();
+      if (reading) {
+        setRecenterSignal((s) => s + 1);
+      }
+    } else {
+      setRecenterSignal((s) => s + 1);
     }
   };
 
@@ -167,6 +194,7 @@ export function TrackMapTabScreen({
         firstPersonMode={firstPersonMode}
         offlineCacheOnly={optimizationSettings.offlineMapCacheOnly}
         recenterSignal={recenterSignal}
+        fitRouteSignal={fitRouteSignal}
         precacheSignal={0}
         zoomInSignal={zoomInSignal}
         zoomOutSignal={zoomOutSignal}
@@ -264,7 +292,11 @@ export function TrackMapTabScreen({
                   />
                   <button
                     type="button"
-                    onClick={onShowElSalvadorPlaces}
+                    onClick={() =>
+                      routing.placeSuggestions.length > 0
+                        ? onDismissPlaceSuggestions()
+                        : onShowElSalvadorPlaces()
+                    }
                     title="Lugares de El Salvador"
                     className="rounded-lg p-1 text-[var(--primary)] hover:bg-slate-200/60"
                   >
@@ -334,11 +366,25 @@ export function TrackMapTabScreen({
                     <Search className="h-3.5 w-3.5" />
                   )}
                 </button>
+
+                {hasActiveTarget && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchExpanded(false);
+                      onDismissPlaceSuggestions();
+                    }}
+                    title="Cerrar búsqueda"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </form>
 
-              {tracking.inputError && (
+              {(tracking.inputError || localHint) && (
                 <p className="mt-1 px-1 text-[11px] font-medium text-red-600">
-                  {tracking.inputError}
+                  {tracking.inputError || localHint}
                 </p>
               )}
             </div>
@@ -432,6 +478,20 @@ export function TrackMapTabScreen({
             </div>
           )}
 
+          {/* GPS status or error toast on the map */}
+          {gpsError && (
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-red-200 bg-white/95 px-3 py-1.5 text-[11px] font-medium text-red-600 shadow">
+              <span className="flex-1">{gpsError}</span>
+              <button
+                type="button"
+                onClick={onDismissGpsError}
+                className="rounded-lg p-0.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Subtle Location Updated Toast */}
           {tracking.showUpdatedBanner && (
             <button
@@ -474,11 +534,15 @@ export function TrackMapTabScreen({
           </button>
           <button
             type="button"
-            onClick={() => setRecenterSignal((s) => s + 1)}
-            title="Centrar"
+            onClick={handleCenterOnMe}
+            title="Centrar en mi ubicación real"
             className="flex h-9 w-9 items-center justify-center text-slate-700 transition hover:bg-slate-50"
           >
-            <LocateFixed className="h-4 w-4" />
+            {isRequestingGps ? (
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--primary)]" />
+            ) : (
+              <LocateFixed className="h-4 w-4" />
+            )}
           </button>
           <button
             type="button"
@@ -530,8 +594,9 @@ export function TrackMapTabScreen({
               activeRoute={routing.activeRoute}
               isCalculatingRoute={routing.isCalculating}
               hasLocationPermission={hasLocationPermission}
-              onRequestLocationPermission={onRequestLocationPermission}
-              onCenter={() => setRecenterSignal((s) => s + 1)}
+              isRequestingGps={isRequestingGps}
+              onRequestLocationPermission={handleCenterOnMe}
+              onCenter={() => setFitRouteSignal((s) => s + 1)}
               onClose={onStopTracking}
             />
           ) : routing.selectedPlace ? (
@@ -544,8 +609,9 @@ export function TrackMapTabScreen({
               activeRoute={routing.activeRoute}
               isCalculatingRoute={routing.isCalculating}
               hasLocationPermission={hasLocationPermission}
-              onRequestLocationPermission={onRequestLocationPermission}
-              onCenter={() => setRecenterSignal((s) => s + 1)}
+              isRequestingGps={isRequestingGps}
+              onRequestLocationPermission={handleCenterOnMe}
+              onCenter={() => setFitRouteSignal((s) => s + 1)}
               onClose={onStopTracking}
             />
           ) : tracking.activeCode ? (
@@ -564,16 +630,24 @@ export function TrackMapTabScreen({
           ) : (
             <div className="flex items-center justify-between gap-2 rounded-full border border-slate-200 bg-white/95 py-1 pl-3.5 pr-1 shadow-md backdrop-blur">
               <span className="truncate text-xs text-slate-500">
-                {!hasLocationPermission ? "Activa el GPS o toca el mapa" : "Toca el mapa para ir"}
+                {isRequestingGps
+                  ? "Buscando tu GPS real..."
+                  : !hasLocationPermission
+                    ? "Activa el GPS o toca el mapa"
+                    : "Toca el mapa para ir"}
               </span>
               <div className="flex items-center gap-1.5">
-                {!hasLocationPermission && (
+                {(!hasLocationPermission || !myLocation) && (
                   <button
                     type="button"
-                    onClick={onRequestLocationPermission}
-                    className="rounded-full bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+                    onClick={handleCenterOnMe}
+                    disabled={isRequestingGps}
+                    className="flex items-center gap-1 rounded-full bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
                   >
-                    GPS
+                    {isRequestingGps ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : null}
+                    <span>GPS</span>
                   </button>
                 )}
                 <button
@@ -602,6 +676,7 @@ interface SlimBottomTelemetryBarProps {
   activeRoute: ActiveRoute | null;
   isCalculatingRoute: boolean;
   hasLocationPermission: boolean;
+  isRequestingGps: boolean;
   onRequestLocationPermission: () => void;
   onCenter: () => void;
   onClose: () => void;
@@ -616,6 +691,7 @@ function SlimBottomTelemetryBar({
   activeRoute,
   isCalculatingRoute,
   hasLocationPermission,
+  isRequestingGps,
   onRequestLocationPermission,
   onCenter,
   onClose,
@@ -665,19 +741,21 @@ function SlimBottomTelemetryBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
-        {!hasLocationPermission && (
+        {(!hasLocationPermission || !myLocation) && (
           <button
             type="button"
             onClick={onRequestLocationPermission}
-            className="rounded-full bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-100"
+            disabled={isRequestingGps}
+            className="flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-100"
           >
-            GPS
+            {isRequestingGps ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+            <span>GPS</span>
           </button>
         )}
         <button
           type="button"
           onClick={onCenter}
-          title="Enfocar"
+          title="Enfocar ruta"
           className="rounded-full bg-teal-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary)] hover:bg-teal-100"
         >
           Enfocar

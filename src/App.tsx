@@ -95,7 +95,10 @@ export default function App() {
               voiceEnabled={store.voiceEnabled}
               optimizationSettings={store.optimizationSettings}
               hasLocationPermission={store.hasLocationPermission}
+              isRequestingGps={store.isRequestingGps}
+              gpsError={store.gpsError}
               onRequestLocationPermission={store.requestLocationPermission}
+              onDismissGpsError={store.dismissGpsError}
               onToggleFirstPerson={store.toggleFirstPersonMode}
               onToggleVoice={store.toggleVoiceEnabled}
               onQueryChanged={store.onSearchQueryChanged}

@@ -57,9 +57,9 @@ export function unlockVoiceAudio(): void {
   if (!isSpeechSupported()) return;
   try {
     window.speechSynthesis.getVoices();
-    const silent = new SpeechSynthesisUtterance("");
-    silent.volume = 0;
-    window.speechSynthesis.speak(silent);
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
   } catch {
     // ignore
   }
