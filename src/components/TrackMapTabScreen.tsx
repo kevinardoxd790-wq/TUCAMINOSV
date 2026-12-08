@@ -4,17 +4,18 @@ import {
   BellRing,
   Car,
   ClipboardPaste,
-  Download,
   Footprints,
   Loader2,
   LocateFixed,
   MapPin,
+  Minus,
   Navigation,
+  Plus,
   Search,
   Share2,
-  ShieldCheck,
-  Signal,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -32,11 +33,9 @@ import {
 import { BUILT_IN_PLACES } from "../services/elSalvadorPlaces";
 import {
   distanceMeters,
-  formatBytes,
   formatDistance,
   formatEta,
   formatForDisplay,
-  formatRelativeTime,
 } from "../utils/shareCodeCodec";
 import { LiveTrackingMap } from "./LiveTrackingMap";
 
@@ -62,9 +61,14 @@ interface TrackMapTabScreenProps {
   };
   savedLinks: SavedBeaconLink[];
   myLocation: GpsReading | null;
+  compassHeading: number | null;
+  firstPersonMode: boolean;
+  voiceEnabled: boolean;
   optimizationSettings: OptimizationSettings;
   hasLocationPermission: boolean;
   onRequestLocationPermission: () => void;
+  onToggleFirstPerson: () => void;
+  onToggleVoice: () => void;
   onQueryChanged: (q: string) => void;
   onSearchCodeOrLink: (input: string) => void;
   onShowElSalvadorPlaces: () => void;
@@ -83,9 +87,14 @@ export function TrackMapTabScreen({
   routing,
   savedLinks,
   myLocation,
+  compassHeading,
+  firstPersonMode,
+  voiceEnabled,
   optimizationSettings,
   hasLocationPermission,
   onRequestLocationPermission,
+  onToggleFirstPerson,
+  onToggleVoice,
   onQueryChanged,
   onSearchCodeOrLink,
   onShowElSalvadorPlaces,
@@ -99,29 +108,26 @@ export function TrackMapTabScreen({
   onOpenShareTab,
 }: TrackMapTabScreenProps) {
   const [searchInput, setSearchInput] = useState("");
+  const [searchExpanded, setSearchExpanded] = useState(false);
   const [recenterSignal, setRecenterSignal] = useState(0);
-  const [precacheSignal, setPrecacheSignal] = useState(0);
-  const [cacheMessage, setCacheMessage] = useState<string | null>(null);
+  const [zoomInSignal, setZoomInSignal] = useState(0);
+  const [zoomOutSignal, setZoomOutSignal] = useState(0);
 
   useEffect(() => {
     if (tracking.activeCode) {
       setSearchInput(formatForDisplay(tracking.activeCode));
+      setSearchExpanded(false);
     } else if (routing.selectedPlace) {
       setSearchInput(routing.selectedPlace.name);
+      setSearchExpanded(false);
     }
   }, [tracking.activeCode, routing.selectedPlace]);
 
   useEffect(() => {
     if (!tracking.showUpdatedBanner) return;
-    const t = window.setTimeout(onDismissUpdatedBanner, 4500);
+    const t = window.setTimeout(onDismissUpdatedBanner, 4000);
     return () => window.clearTimeout(t);
   }, [tracking.showUpdatedBanner, onDismissUpdatedBanner]);
-
-  useEffect(() => {
-    if (!cacheMessage) return;
-    const t = window.setTimeout(() => setCacheMessage(null), 4000);
-    return () => window.clearTimeout(t);
-  }, [cacheMessage]);
 
   const targetBeacon = tracking.trackedBeacon;
   const hasActiveTarget =
@@ -129,6 +135,7 @@ export function TrackMapTabScreen({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    setSearchExpanded(false);
     onSearchCodeOrLink(searchInput);
   };
 
@@ -137,64 +144,140 @@ export function TrackMapTabScreen({
       const text = await navigator.clipboard.readText();
       if (text.trim()) {
         setSearchInput(text);
+        setSearchExpanded(false);
         onSearchCodeOrLink(text);
       }
     } catch {
-      // Clipboard read might be restricted without focus/gesture
+      // Clipboard read might be restricted
     }
   };
 
   const firstManeuver = routing.activeRoute?.maneuvers?.[0] ?? null;
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <div className="relative h-full w-full overflow-hidden bg-white">
       <LiveTrackingMap
         myLocation={myLocation}
+        compassHeading={compassHeading}
         targetBeacon={targetBeacon}
         selectedPlace={routing.selectedPlace}
         activeRoute={routing.activeRoute}
         trafficAlert={routing.trafficAlert}
         travelMode={routing.travelMode}
+        firstPersonMode={firstPersonMode}
         offlineCacheOnly={optimizationSettings.offlineMapCacheOnly}
         recenterSignal={recenterSignal}
-        precacheSignal={precacheSignal}
+        precacheSignal={0}
+        zoomInSignal={zoomInSignal}
+        zoomOutSignal={zoomOutSignal}
         onMapTap={onMapTap}
-        onPrecacheStatus={setCacheMessage}
+        onUserPanMap={() => {}}
+        onPrecacheStatus={() => {}}
       />
 
-      {/* Floating Top Bar */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col items-center px-3 pt-2.5">
-        <div className="pointer-events-auto flex w-full max-w-[620px] flex-col gap-2">
-          <div className="rounded-[20px] border border-[var(--outline)]/50 bg-[var(--surface)]/95 p-2.5 shadow-lg backdrop-blur-md">
-            <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
-              <div className="relative flex flex-1 items-center rounded-[14px] border border-[var(--outline)]/60 bg-[var(--bg)]/50 px-3 py-2 focus-within:border-[var(--primary)]">
-                <input
-                  type="text"
-                  value={searchInput}
-                  onChange={(e) => {
-                    setSearchInput(e.target.value);
-                    onQueryChanged(e.target.value);
-                  }}
-                  placeholder="¿A dónde vas en El Salvador o código?"
-                  className="w-full bg-transparent text-sm text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none"
-                />
-                <div className="ml-1 flex items-center gap-0.5">
+      {/* Slim Floating Top Bar */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col items-center px-2.5 pt-2">
+        <div className="pointer-events-auto flex w-full max-w-[540px] flex-col gap-1.5">
+          {/* When actively navigating and search is collapsed, show a sleek 1-line Waze instruction bar */}
+          {hasActiveTarget && !searchExpanded ? (
+            <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 px-2.5 py-1.5 shadow-[0_6px_20px_rgba(15,23,42,0.08)] backdrop-blur">
+              {routing.trafficAlert && routing.travelMode === TravelMode.VEHICLE ? (
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                  <span className="truncate text-xs font-bold text-red-700">
+                    {routing.trafficAlert.type === "WRONG_WAY"
+                      ? "¡Sentido contrario!"
+                      : "Zona peatonal adelante"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTravelMode(TravelMode.WALKING)}
+                    className="shrink-0 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white"
+                  >
+                    A pie
+                  </button>
+                </div>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-sky-50">
+                    <Navigation className="h-4 w-4 fill-sky-400 text-sky-600" />
+                  </div>
+                  <span className="truncate text-xs font-bold text-slate-900">
+                    {firstManeuver
+                      ? firstManeuver.instruction
+                      : targetBeacon?.hostAlias || routing.selectedPlace?.name || "En camino"}
+                  </span>
+                </div>
+              )}
+
+              {/* Compact Auto / A pie toggle */}
+              <div className="flex shrink-0 items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onSelectTravelMode(TravelMode.VEHICLE)}
+                  title="En Auto"
+                  className={`rounded-lg p-1.5 transition ${
+                    routing.travelMode === TravelMode.VEHICLE
+                      ? "bg-white text-[var(--primary)] shadow-sm"
+                      : "text-slate-400"
+                  }`}
+                >
+                  <Car className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTravelMode(TravelMode.WALKING)}
+                  title="A pie"
+                  className={`rounded-lg p-1.5 transition ${
+                    routing.travelMode === TravelMode.WALKING
+                      ? "bg-white text-emerald-600 shadow-sm"
+                      : "text-slate-400"
+                  }`}
+                >
+                  <Footprints className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSearchExpanded(true)}
+                title="Buscar otro código o lugar"
+                className="rounded-xl p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            /* Compact Search Bar */
+            <div className="rounded-2xl border border-slate-200 bg-white/95 p-1.5 shadow-[0_6px_20px_rgba(15,23,42,0.08)] backdrop-blur">
+              <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+                <div className="flex flex-1 items-center rounded-xl bg-slate-50 px-2.5 py-1.5">
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => {
+                      setSearchInput(e.target.value);
+                      onQueryChanged(e.target.value);
+                    }}
+                    placeholder="Código RV-... o lugar en El Salvador"
+                    className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none sm:text-sm"
+                  />
                   <button
                     type="button"
                     onClick={onShowElSalvadorPlaces}
-                    title="Ver lugares de El Salvador"
-                    className="rounded-lg p-1.5 text-[var(--primary)] transition hover:bg-[var(--surface-variant)]"
+                    title="Lugares de El Salvador"
+                    className="rounded-lg p-1 text-[var(--primary)] hover:bg-slate-200/60"
                   >
-                    <MapPin className="h-4 w-4" />
+                    <MapPin className="h-3.5 w-3.5" />
                   </button>
                   {!searchInput ? (
                     <button
                       type="button"
                       onClick={handlePaste}
-                      title="Pegar código o enlace"
-                      className="rounded-lg p-1.5 text-[var(--on-surface-variant)] transition hover:bg-[var(--surface-variant)]"
+                      title="Pegar"
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/60"
                     >
-                      <ClipboardPaste className="h-4 w-4" />
+                      <ClipboardPaste className="h-3.5 w-3.5" />
                     </button>
                   ) : (
                     <button
@@ -203,90 +286,71 @@ export function TrackMapTabScreen({
                         setSearchInput("");
                         onQueryChanged("");
                       }}
-                      title="Limpiar búsqueda"
-                      className="rounded-lg p-1.5 text-[var(--on-surface-variant)] transition hover:bg-[var(--surface-variant)]"
+                      title="Limpiar"
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/60"
                     >
-                      <X className="h-4 w-4" />
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
-              </div>
-              <button
-                type="submit"
-                disabled={routing.isSearchingPlaces}
-                className="flex h-10 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[var(--primary)] text-[var(--on-primary)] shadow transition hover:opacity-95 disabled:opacity-70"
-                title="Buscar"
-              >
-                {routing.isSearchingPlaces ? (
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                ) : (
-                  <Search className="h-5 w-5" />
-                )}
-              </button>
-            </form>
 
-            {/* Segmented travel mode switch */}
-            <div className="mt-2 grid grid-cols-12 gap-2">
-              <button
-                type="button"
-                onClick={() => onSelectTravelMode(TravelMode.VEHICLE)}
-                className={`col-span-7 flex items-center gap-2 rounded-[12px] border px-3 py-2 text-left transition ${
-                  routing.travelMode === TravelMode.VEHICLE
-                    ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--on-surface)]"
-                    : "border-[var(--outline)]/50 bg-[var(--surface-variant)]/40 text-[var(--on-surface-variant)]"
-                }`}
-              >
-                <Car
-                  className={`h-4 w-4 shrink-0 ${
-                    routing.travelMode === TravelMode.VEHICLE
-                      ? "text-[var(--primary)]"
-                      : "text-[var(--on-surface-variant)]"
-                  }`}
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold leading-tight">En Auto</div>
-                  <div className="truncate text-[10px] opacity-80">
-                    Sin contra vía ni giros prohibidos
-                  </div>
+                {/* Inline mode switch */}
+                <div className="flex shrink-0 items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelectTravelMode(TravelMode.VEHICLE)}
+                    title="En Auto"
+                    className={`rounded-lg p-1.5 transition ${
+                      routing.travelMode === TravelMode.VEHICLE
+                        ? "bg-white text-[var(--primary)] shadow-sm"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    <Car className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTravelMode(TravelMode.WALKING)}
+                    title="A pie"
+                    className={`rounded-lg p-1.5 transition ${
+                      routing.travelMode === TravelMode.WALKING
+                        ? "bg-white text-emerald-600 shadow-sm"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    <Footprints className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectTravelMode(TravelMode.WALKING)}
-                className={`col-span-5 flex items-center gap-2 rounded-[12px] border px-3 py-2 text-left transition ${
-                  routing.travelMode === TravelMode.WALKING
-                    ? "border-[#16A34A] bg-[#16A34A]/15 text-[var(--on-surface)]"
-                    : "border-[var(--outline)]/50 bg-[var(--surface-variant)]/40 text-[var(--on-surface-variant)]"
-                }`}
-              >
-                <Footprints
-                  className={`h-4 w-4 shrink-0 ${
-                    routing.travelMode === TravelMode.WALKING
-                      ? "text-[#22C55E]"
-                      : "text-[var(--on-surface-variant)]"
-                  }`}
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold leading-tight">A pie</div>
-                  <div className="truncate text-[10px] opacity-80">Libre</div>
-                </div>
-              </button>
+
+                <button
+                  type="submit"
+                  disabled={routing.isSearchingPlaces}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--primary)] text-white shadow-sm transition hover:opacity-95"
+                  title="Buscar"
+                >
+                  {routing.isSearchingPlaces ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </form>
+
+              {tracking.inputError && (
+                <p className="mt-1 px-1 text-[11px] font-medium text-red-600">
+                  {tracking.inputError}
+                </p>
+              )}
             </div>
+          )}
 
-            {tracking.inputError && (
-              <p className="mt-1.5 px-1 text-xs font-medium text-[var(--error)]">
-                {tracking.inputError}
-              </p>
-            )}
-          </div>
-
-          {/* Quick El Salvador destinations & saved codes strip */}
+          {/* Quick chips strip only when idle */}
           {!hasActiveTarget && routing.placeSuggestions.length === 0 && (
-            <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-              {savedLinks.slice(0, 4).map((saved) => (
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+              {savedLinks.slice(0, 3).map((saved) => (
                 <div
                   key={`saved_${saved.shareCode}`}
-                  className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface)]/95 py-1 pl-3 pr-1.5 shadow-md backdrop-blur"
+                  className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white/95 py-1 pl-2.5 pr-1 shadow-sm"
                 >
                   <button
                     type="button"
@@ -294,26 +358,25 @@ export function TrackMapTabScreen({
                       setSearchInput(formatForDisplay(saved.shareCode));
                       onSearchCodeOrLink(saved.shareCode);
                     }}
-                    className="text-left"
+                    className="flex items-center gap-1.5 text-xs"
                   >
-                    <div className="max-w-[110px] truncate text-xs font-semibold text-[var(--on-surface)]">
+                    <span className="max-w-[90px] truncate font-semibold text-slate-800">
                       {saved.label}
-                    </div>
-                    <div className="font-mono-code text-[10px] font-bold text-[var(--primary)]">
+                    </span>
+                    <span className="font-mono-code text-[10px] font-semibold text-[var(--primary)]">
                       {formatForDisplay(saved.shareCode)}
-                    </div>
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onDeleteSavedLink(saved.shareCode)}
-                    title="Eliminar enlace guardado"
-                    className="rounded-full p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-variant)]"
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-slate-100"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3 w-3" />
                   </button>
                 </div>
               ))}
-              {BUILT_IN_PLACES.slice(0, 8).map((place) => (
+              {BUILT_IN_PLACES.slice(0, 6).map((place) => (
                 <button
                   key={place.name}
                   type="button"
@@ -321,9 +384,9 @@ export function TrackMapTabScreen({
                     setSearchInput(place.name);
                     onSelectElSalvadorPlace(place);
                   }}
-                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--primary)]/35 bg-[var(--surface)]/95 px-3 py-2 text-xs font-semibold text-[var(--on-surface)] shadow-md backdrop-blur transition hover:border-[var(--primary)]"
+                  className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-sm hover:border-[var(--primary)]"
                 >
-                  <MapPin className="h-3.5 w-3.5 text-[var(--primary)]" />
+                  <MapPin className="h-3 w-3 text-[var(--primary)]" />
                   <span className="whitespace-nowrap">{place.name.split(" (")[0]}</span>
                 </button>
               ))}
@@ -332,20 +395,20 @@ export function TrackMapTabScreen({
 
           {/* Place suggestions dropdown */}
           {routing.placeSuggestions.length > 0 && (
-            <div className="overflow-hidden rounded-[16px] border border-[var(--outline)]/50 bg-[var(--surface)]/98 shadow-xl backdrop-blur">
-              <div className="flex items-center justify-between border-b border-[var(--outline)]/40 px-3.5 py-2">
-                <span className="text-xs font-bold text-[var(--primary)]">
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg">
+              <div className="flex items-center justify-between border-b border-slate-100 px-3 py-1.5">
+                <span className="text-[11px] font-semibold text-[var(--primary)]">
                   Lugares en El Salvador
                 </span>
                 <button
                   type="button"
                   onClick={onDismissPlaceSuggestions}
-                  className="rounded-lg p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-variant)]"
+                  className="rounded-lg p-0.5 text-slate-400 hover:bg-slate-100"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="max-h-56 overflow-y-auto divide-y divide-[var(--outline)]/30">
+              <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto">
                 {routing.placeSuggestions.map((place) => (
                   <button
                     key={`${place.name}-${place.lat}-${place.lng}`}
@@ -354,16 +417,14 @@ export function TrackMapTabScreen({
                       setSearchInput(place.name);
                       onSelectElSalvadorPlace(place);
                     }}
-                    className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-variant)]/50"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
                   >
-                    <MapPin className="h-4 w-4 shrink-0 text-[var(--primary)]" />
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-[var(--on-surface)]">
+                      <div className="truncate text-xs font-semibold text-slate-900">
                         {place.name}
                       </div>
-                      <div className="text-[11px] text-[var(--on-surface-variant)]">
-                        {place.department}
-                      </div>
+                      <div className="text-[10px] text-slate-500">{place.department}</div>
                     </div>
                   </button>
                 ))}
@@ -371,49 +432,7 @@ export function TrackMapTabScreen({
             </div>
           )}
 
-          {/* Traffic Infraction / Pedestrian Only Alert */}
-          {routing.trafficAlert && routing.travelMode === TravelMode.VEHICLE && (
-            <div className="flex items-center justify-between gap-2 rounded-[16px] bg-[var(--error)] px-3.5 py-2.5 text-white shadow-lg">
-              <div className="flex min-w-0 items-center gap-2">
-                <AlertTriangle className="h-5 w-5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold">
-                    {routing.trafficAlert.type === "WRONG_WAY"
-                      ? "¡Sentido contrario detectado!"
-                      : `Zona peatonal o giro restringido (${routing.trafficAlert.gapMeters} m)`}
-                  </div>
-                  <div className="text-[11px] opacity-90">
-                    Evita infracciones o cambia si vas caminando.
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSelectTravelMode(TravelMode.WALKING)}
-                className="shrink-0 rounded-xl bg-[var(--surface)] px-2.5 py-1.5 text-xs font-bold text-[var(--on-surface)] shadow"
-              >
-                Cambiar a A pie
-              </button>
-            </div>
-          )}
-
-          {/* Next Spanish Turn-by-Turn Instruction */}
-          {firstManeuver && !routing.trafficAlert && (
-            <div className="flex items-center gap-2.5 rounded-[14px] bg-[var(--primary-container)] px-3 py-2 text-[var(--on-primary-container)] shadow-md">
-              <Navigation className="h-5 w-5 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="line-clamp-2 text-xs font-bold">{firstManeuver.instruction}</div>
-                {routing.travelMode === TravelMode.VEHICLE && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] opacity-90">
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                    <span>Ruta legal: sin sentido contrario ni giros prohibidos</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Location Updated Banner */}
+          {/* Subtle Location Updated Toast */}
           {tracking.showUpdatedBanner && (
             <button
               type="button"
@@ -421,150 +440,151 @@ export function TrackMapTabScreen({
                 setRecenterSignal((s) => s + 1);
                 onDismissUpdatedBanner();
               }}
-              className="flex w-full items-center justify-between rounded-[14px] bg-[var(--tertiary)] px-3.5 py-2.5 text-xs font-bold text-slate-950 shadow-md"
+              className="mx-auto flex items-center gap-1.5 rounded-full border border-amber-200 bg-white/95 px-3 py-1 text-[11px] font-semibold text-amber-700 shadow"
             >
-              <span className="flex items-center gap-2">
-                <BellRing className="h-4 w-4" />
-                Ubicación actualizada
-              </span>
-              <span>Centrar</span>
+              <BellRing className="h-3 w-3" />
+              <span>Ubicación actualizada • Centrar</span>
             </button>
-          )}
-
-          {cacheMessage && (
-            <div className="rounded-[12px] bg-[var(--primary-container)] px-3 py-2 text-xs font-medium text-[var(--on-primary-container)] shadow">
-              {cacheMessage}
-            </div>
           )}
         </div>
       </div>
 
-      {/* Floating Right Map Controls */}
-      <div className="absolute right-3 top-1/2 z-20 flex -translate-y-1/2 flex-col gap-2.5">
-        <button
-          type="button"
-          onClick={() => setRecenterSignal((s) => s + 1)}
-          title="Centrar mapa"
-          className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--outline)]/50 bg-[var(--surface)]/95 text-[var(--on-surface)] shadow-lg backdrop-blur transition hover:bg-[var(--surface-variant)]"
-        >
-          <LocateFixed className="h-5 w-5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setPrecacheSignal((s) => s + 1)}
-          title="Guardar zona de El Salvador offline"
-          className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--outline)]/50 bg-[var(--surface)]/95 text-[var(--on-surface)] shadow-lg backdrop-blur transition hover:bg-[var(--surface-variant)]"
-        >
-          <Download className="h-5 w-5" />
-        </button>
+      {/* Compact Right Floating Map Controls */}
+      <div className="absolute right-2.5 bottom-16 z-20 flex flex-col gap-1.5">
+        <div className="flex flex-col divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-md backdrop-blur">
+          <button
+            type="button"
+            onClick={onToggleFirstPerson}
+            title={firstPersonMode ? "Vista 2D" : "1ra Persona 3D"}
+            className={`flex h-9 w-9 items-center justify-center transition ${
+              firstPersonMode ? "bg-sky-50 text-sky-600" : "text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Navigation className={`h-4 w-4 ${firstPersonMode ? "fill-sky-400" : ""}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            title={voiceEnabled ? "Silenciar voz" : "Activar voz"}
+            className={`flex h-9 w-9 items-center justify-center transition ${
+              voiceEnabled ? "bg-sky-50 text-sky-600" : "text-slate-400 hover:bg-slate-50"
+            }`}
+          >
+            {voiceEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRecenterSignal((s) => s + 1)}
+            title="Centrar"
+            className="flex h-9 w-9 items-center justify-center text-slate-700 transition hover:bg-slate-50"
+          >
+            <LocateFixed className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoomInSignal((s) => s + 1)}
+            title="Acercar"
+            className="flex h-9 w-9 items-center justify-center text-slate-700 transition hover:bg-slate-50"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoomOutSignal((s) => s + 1)}
+            title="Alejar"
+            className="flex h-9 w-9 items-center justify-center text-slate-700 transition hover:bg-slate-50"
+          >
+            <Minus className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Bottom Live Telemetry HUD */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center px-3 pb-3">
-        <div className="pointer-events-auto flex w-full max-w-[620px] flex-col gap-2">
-          {!hasLocationPermission && (
-            <div className="flex items-center justify-between gap-2 rounded-[16px] border border-[var(--outline)]/40 bg-[var(--surface)]/95 px-3.5 py-2.5 shadow-lg backdrop-blur">
-              <span className="text-xs text-[var(--on-surface)]">
-                Activa el GPS para guiarte desde tu ubicación.
-              </span>
-              <button
-                type="button"
-                onClick={onRequestLocationPermission}
-                className="shrink-0 rounded-xl bg-[var(--primary)] px-3.5 py-2 text-xs font-bold text-[var(--on-primary)] shadow"
-              >
-                Activar GPS
-              </button>
-            </div>
-          )}
-
-          {routing.routeError &&
-            (!routing.trafficAlert || routing.travelMode !== TravelMode.VEHICLE) && (
-              <div className="rounded-[14px] bg-[var(--surface)]/95 px-3.5 py-2.5 text-xs font-medium text-[var(--error)] shadow-md">
-                {routing.routeError}
-              </div>
-            )}
-
+      {/* Slim, Ultra-Compact Bottom Bar */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center px-2.5 pb-2.5">
+        <div className="pointer-events-auto w-full max-w-[540px]">
           {tracking.isLoading && !targetBeacon ? (
-            <div className="flex items-center gap-3 rounded-[18px] bg-[var(--surface)]/95 p-4 shadow-lg backdrop-blur">
-              <Loader2 className="h-5 w-5 animate-spin text-[var(--primary)]" />
-              <span className="text-sm font-medium text-[var(--on-surface)]">
-                Buscando ubicación en tiempo real...
+            <div className="flex items-center gap-2.5 rounded-full border border-slate-200 bg-white/95 px-4 py-2 shadow-md backdrop-blur">
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--primary)]" />
+              <span className="text-xs font-medium text-slate-800">
+                Buscando ubicación...
               </span>
             </div>
           ) : tracking.error ? (
-            <div className="flex items-center justify-between gap-2 rounded-[18px] bg-[var(--surface)]/95 p-3.5 shadow-lg backdrop-blur">
-              <span className="text-sm text-[var(--error)]">{tracking.error}</span>
+            <div className="flex items-center justify-between gap-2 rounded-full border border-red-200 bg-white/95 px-4 py-2 shadow-md backdrop-blur">
+              <span className="truncate text-xs text-red-600">{tracking.error}</span>
               <button
                 type="button"
                 onClick={onStopTracking}
-                className="rounded-lg p-1.5 text-[var(--on-surface-variant)] hover:bg-[var(--surface-variant)]"
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
           ) : targetBeacon ? (
-            <ActiveTargetTelemetryCard
+            <SlimBottomTelemetryBar
               title={targetBeacon.hostAlias}
-              subtitle={`${formatForDisplay(targetBeacon.shareCode)} • ${formatRelativeTime(
-                tracking.lastUpdatedAtMs
-              )}`}
               status={targetBeacon.status}
               destLat={targetBeacon.lat}
               destLng={targetBeacon.lng}
-              accuracyM={targetBeacon.accuracyM}
               myLocation={myLocation}
               activeRoute={routing.activeRoute}
               isCalculatingRoute={routing.isCalculating}
-              offlineMapOnly={optimizationSettings.offlineMapCacheOnly}
+              hasLocationPermission={hasLocationPermission}
+              onRequestLocationPermission={onRequestLocationPermission}
               onCenter={() => setRecenterSignal((s) => s + 1)}
               onClose={onStopTracking}
             />
           ) : routing.selectedPlace ? (
-            <ActiveTargetTelemetryCard
+            <SlimBottomTelemetryBar
               title={routing.selectedPlace.name}
-              subtitle={`${routing.selectedPlace.department}, El Salvador`}
               status={null}
               destLat={routing.selectedPlace.lat}
               destLng={routing.selectedPlace.lng}
-              accuracyM={null}
               myLocation={myLocation}
               activeRoute={routing.activeRoute}
               isCalculatingRoute={routing.isCalculating}
-              offlineMapOnly={optimizationSettings.offlineMapCacheOnly}
+              hasLocationPermission={hasLocationPermission}
+              onRequestLocationPermission={onRequestLocationPermission}
               onCenter={() => setRecenterSignal((s) => s + 1)}
               onClose={onStopTracking}
             />
           ) : tracking.activeCode ? (
-            <div className="flex items-center justify-between gap-2 rounded-[18px] bg-[var(--surface)]/95 p-4 shadow-lg backdrop-blur">
-              <div>
-                <div className="text-sm font-bold text-[var(--error)]">
-                  No se encontró {formatForDisplay(tracking.activeCode)}
-                </div>
-                <div className="text-xs text-[var(--on-surface-variant)]">
-                  Verifica el código o enlace compartido.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onStopTracking}
-                className="rounded-lg p-1.5 text-[var(--on-surface-variant)] hover:bg-[var(--surface-variant)]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2 rounded-full border border-[var(--outline)]/40 bg-[var(--surface)]/95 py-1.5 pl-4 pr-1.5 shadow-xl backdrop-blur">
-              <span className="truncate text-xs text-[var(--on-surface-variant)]">
-                Toca el mapa para trazar ruta
+            <div className="flex items-center justify-between gap-2 rounded-full border border-slate-200 bg-white/95 px-4 py-2 shadow-md backdrop-blur">
+              <span className="truncate text-xs font-semibold text-red-600">
+                No se encontró {formatForDisplay(tracking.activeCode)}
               </span>
               <button
                 type="button"
-                onClick={onOpenShareTab}
-                className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 text-xs font-bold text-[var(--on-primary)] shadow transition hover:opacity-95"
+                onClick={onStopTracking}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
               >
-                <Share2 className="h-4 w-4" />
-                <span>Compartir</span>
+                <X className="h-4 w-4" />
               </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-full border border-slate-200 bg-white/95 py-1 pl-3.5 pr-1 shadow-md backdrop-blur">
+              <span className="truncate text-xs text-slate-500">
+                {!hasLocationPermission ? "Activa el GPS o toca el mapa" : "Toca el mapa para ir"}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {!hasLocationPermission && (
+                  <button
+                    type="button"
+                    onClick={onRequestLocationPermission}
+                    className="rounded-full bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+                  >
+                    GPS
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenShareTab}
+                  className="flex items-center gap-1 rounded-full bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Compartir</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -573,35 +593,33 @@ export function TrackMapTabScreen({
   );
 }
 
-interface ActiveTargetTelemetryCardProps {
+interface SlimBottomTelemetryBarProps {
   title: string;
-  subtitle: string;
   status: BeaconStatus | null;
   destLat: number;
   destLng: number;
-  accuracyM: number | null;
   myLocation: GpsReading | null;
   activeRoute: ActiveRoute | null;
   isCalculatingRoute: boolean;
-  offlineMapOnly: boolean;
+  hasLocationPermission: boolean;
+  onRequestLocationPermission: () => void;
   onCenter: () => void;
   onClose: () => void;
 }
 
-function ActiveTargetTelemetryCard({
+function SlimBottomTelemetryBar({
   title,
-  subtitle,
   status,
   destLat,
   destLng,
-  accuracyM,
   myLocation,
   activeRoute,
   isCalculatingRoute,
-  offlineMapOnly,
+  hasLocationPermission,
+  onRequestLocationPermission,
   onCenter,
   onClose,
-}: ActiveTargetTelemetryCardProps) {
+}: SlimBottomTelemetryBarProps) {
   const straightDistance = myLocation
     ? distanceMeters(myLocation.lat, myLocation.lng, destLat, destLng)
     : null;
@@ -611,95 +629,66 @@ function ActiveTargetTelemetryCard({
   if (activeRoute) {
     const mins = Math.max(1, Math.floor(activeRoute.totalTimeSeconds / 60));
     displayTime =
-      mins < 60 ? `~${mins} min` : `~${Math.floor(mins / 60)}h ${mins % 60}m`;
+      mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
   } else if (straightDistance !== null) {
-    displayTime = formatEta(straightDistance, myLocation?.speedMps ?? 1.4);
+    displayTime = formatEta(straightDistance, myLocation?.speedMps ?? 1.4).replace("~", "");
   }
 
   return (
-    <div className="rounded-[24px] border border-[var(--outline)]/40 bg-[var(--surface)]/97 p-4 shadow-2xl backdrop-blur">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="font-display truncate text-lg font-bold text-[var(--on-surface)]">
-              {title}
-            </h3>
-            {status && (
-              <span
-                className={`shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
-                  status === BeaconStatus.LIVE
-                    ? "bg-[var(--primary)]/15 text-[var(--primary)]"
-                    : status === BeaconStatus.PAUSED
-                      ? "bg-[var(--tertiary)]/15 text-[var(--tertiary)]"
-                      : "bg-[var(--error)]/15 text-[var(--error)]"
-                }`}
-              >
-                {BEACON_STATUS_LABEL[status]}
-              </span>
-            )}
-          </div>
-          <p className="font-mono-code truncate text-xs text-[var(--on-surface-variant)]">
-            {subtitle}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Dejar de seguir"
-          className="rounded-lg p-1.5 text-[var(--on-surface-variant)] hover:bg-[var(--surface-variant)]"
-        >
-          <X className="h-5 w-5" />
-        </button>
-      </div>
-
-      <div className="mt-3 grid grid-cols-3 gap-2">
-        <div>
-          <div className="text-[11px] text-[var(--on-surface-variant)]">
-            {activeRoute ? "Ruta" : "Distancia"}
-          </div>
-          <div className="font-mono-code text-sm font-bold text-[var(--on-surface)]">
+    <div className="flex items-center justify-between gap-2 rounded-full border border-slate-200 bg-white/97 py-1.5 pl-4 pr-1.5 shadow-[0_8px_24px_rgba(15,23,42,0.1)] backdrop-blur">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="font-mono-code text-sm font-bold text-slate-900">
+            {isCalculatingRoute ? "..." : displayTime}
+          </span>
+          <span className="text-slate-300">•</span>
+          <span className="font-mono-code text-xs font-semibold text-slate-600">
             {isCalculatingRoute
               ? "..."
               : displayDistance !== null
                 ? formatDistance(displayDistance)
-                : "Sin GPS"}
-          </div>
-        </div>
-        <div>
-          <div className="text-[11px] text-[var(--on-surface-variant)]">Tiempo est.</div>
-          <div className="font-mono-code text-sm font-bold text-[var(--on-surface)]">
-            {isCalculatingRoute ? "..." : displayTime}
-          </div>
-        </div>
-        <div>
-          <div className="text-[11px] text-[var(--on-surface-variant)]">
-            {accuracyM !== null ? "Precisión" : "Datos ruta"}
-          </div>
-          <div className="font-mono-code text-sm font-bold text-[var(--on-surface)]">
-            {accuracyM !== null
-              ? `±${Math.round(accuracyM)} m`
-              : activeRoute
-                ? formatBytes(activeRoute.bytesDownloaded)
                 : "--"}
-          </div>
+          </span>
+          {status && (
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                status === BeaconStatus.LIVE
+                  ? "bg-teal-50 text-[var(--primary)]"
+                  : "bg-amber-50 text-amber-700"
+              }`}
+            >
+              {BEACON_STATUS_LABEL[status]}
+            </span>
+          )}
         </div>
+        <div className="truncate text-[11px] text-slate-500">{title}</div>
       </div>
 
-      <div className="mt-2.5 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--on-surface-variant)]">
-          <Signal className="h-3.5 w-3.5 text-[var(--primary)]" />
-          <span>
-            {offlineMapOnly
-              ? "Mapa en caché (0 B)"
-              : `Datos ruta: ${formatBytes(activeRoute?.bytesDownloaded ?? 0)}`}
-          </span>
-        </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {!hasLocationPermission && (
+          <button
+            type="button"
+            onClick={onRequestLocationPermission}
+            className="rounded-full bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-100"
+          >
+            GPS
+          </button>
+        )}
         <button
           type="button"
           onClick={onCenter}
-          className="rounded-lg px-2.5 py-1 text-xs font-bold text-[var(--primary)] hover:bg-[var(--primary)]/10"
+          title="Enfocar"
+          className="rounded-full bg-teal-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary)] hover:bg-teal-100"
         >
           Enfocar
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          title="Cerrar"
+          className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+        >
+          <X className="h-4 w-4" />
         </button>
       </div>
     </div>

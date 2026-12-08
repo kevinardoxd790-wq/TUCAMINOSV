@@ -39,6 +39,17 @@ import {
   requestSingleGpsPosition,
   watchGpsPosition,
 } from "../services/locationEngine";
+import {
+  requestCompassPermission,
+  subscribeCompassHeading,
+} from "../services/compassEngine";
+import {
+  formatManeuverForVoice,
+  getVoiceEnabledPref,
+  setVoiceEnabledPref,
+  speakWazeInstruction,
+  unlockVoiceAudio,
+} from "../services/voiceGuidance";
 
 export function useTuCaminoStore() {
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
@@ -103,12 +114,19 @@ export function useTuCaminoStore() {
   const [placeSuggestions, setPlaceSuggestions] = useState<ElSalvadorPlace[]>([]);
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
 
+  // First-person 3D navigation, device compass & Waze voice guidance
+  const [compassHeading, setCompassHeading] = useState<number | null>(null);
+  const [firstPersonMode, setFirstPersonMode] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => getVoiceEnabledPref());
+
   const lastTrackedSeqRef = useRef(0);
   const currentSeqRef = useRef(prefs.getActiveBroadcast()?.seq ?? 1);
   const lastPublishedReadingRef = useRef<GpsReading | null>(broadcast.lastReading);
   const routeCacheRef = useRef<Map<string, ActiveRoute>>(new Map());
   const routeCalcIdRef = useRef(0);
   const searchIdRef = useRef(0);
+  const arrivedAnnouncedRef = useRef(false);
+  const lastAnnouncedRouteKeyRef = useRef("");
 
   // Check initial browser geolocation permission
   useEffect(() => {
@@ -132,8 +150,62 @@ export function useTuCaminoStore() {
     return stopWatch;
   }, [hasLocationPermission, optimizationSettings.ecoMode]);
 
-  // Request GPS permission explicitly
+  // Subscribe to phone compass heading for rotating first-person camera & sky-blue arrow
+  useEffect(() => {
+    if (!hasLocationPermission && !firstPersonMode) return;
+    return subscribeCompassHeading((headingDeg) => {
+      setCompassHeading(headingDeg);
+    });
+  }, [hasLocationPermission, firstPersonMode]);
+
+  // Announce Waze-style Spanish voice instructions for new route, alerts, and arrival
+  useEffect(() => {
+    if (!voiceEnabled) return;
+    if (trafficAlert?.type === "WRONG_WAY") {
+      speakWazeInstruction(
+        "¡Cuidado! Vas en sentido contrario. Da la vuelta cuando sea seguro.",
+        { interrupt: true }
+      );
+      return;
+    }
+    if (trafficAlert?.type === "PEDESTRIAN_ONLY") {
+      speakWazeInstruction(
+        "Atención, zona peatonal adelante. Puedes cambiar a modo a pie."
+      );
+      return;
+    }
+    if (!activeRoute) return;
+
+    if (myLocation) {
+      const distToDest = distanceMeters(
+        myLocation.lat,
+        myLocation.lng,
+        activeRoute.destLat,
+        activeRoute.destLng
+      );
+      if (distToDest <= 35 && !arrivedAnnouncedRef.current) {
+        arrivedAnnouncedRef.current = true;
+        speakWazeInstruction("Has llegado a tu destino.", { force: true, interrupt: true });
+        return;
+      }
+    }
+
+    const first = activeRoute.maneuvers?.[0];
+    if (first) {
+      const routeVoiceKey = `${activeRoute.destLat.toFixed(4)},${activeRoute.destLng.toFixed(4)}|${first.instruction}`;
+      if (lastAnnouncedRouteKeyRef.current !== routeVoiceKey) {
+        lastAnnouncedRouteKeyRef.current = routeVoiceKey;
+        arrivedAnnouncedRef.current = false;
+        const msg = formatManeuverForVoice(first.instruction, first.lengthMeters);
+        speakWazeInstruction(`En marcha. ${msg}`, { force: true, interrupt: true });
+      }
+    }
+  }, [voiceEnabled, activeRoute, trafficAlert, myLocation]);
+
+  // Request GPS & Compass permission explicitly
   const requestLocationPermission = useCallback(async () => {
+    unlockVoiceAudio();
+    void requestCompassPermission();
     try {
       const reading = await requestSingleGpsPosition();
       setMyLocation(reading);
@@ -461,10 +533,15 @@ export function useTuCaminoStore() {
   }, []);
 
   const selectElSalvadorPlace = useCallback((place: ElSalvadorPlace) => {
+    unlockVoiceAudio();
+    void requestCompassPermission();
     setActiveCode(null);
     setInputError(null);
     setPlaceSuggestions([]);
     setSelectedPlace(place);
+    setFirstPersonMode(true);
+    arrivedAnnouncedRef.current = false;
+    lastAnnouncedRouteKeyRef.current = "";
   }, []);
 
   const selectMapCoordinates = useCallback(
@@ -498,6 +575,8 @@ export function useTuCaminoStore() {
 
   const openShareCodeOrLink = useCallback(
     (rawInput: string) => {
+      unlockVoiceAudio();
+      void requestCompassPermission();
       const normalized = normalizeCode(rawInput);
       if (normalized) {
         setInputError(null);
@@ -505,7 +584,10 @@ export function useTuCaminoStore() {
         setPlaceSuggestions([]);
         setShowUpdatedBanner(false);
         lastTrackedSeqRef.current = 0;
+        arrivedAnnouncedRef.current = false;
+        lastAnnouncedRouteKeyRef.current = "";
         setActiveCode(normalized);
+        setFirstPersonMode(true);
         return;
       }
 
@@ -566,7 +648,10 @@ export function useTuCaminoStore() {
     setTrafficAlert(null);
     setRouteError(null);
     setShowUpdatedBanner(false);
+    setFirstPersonMode(false);
     lastTrackedSeqRef.current = 0;
+    lastAnnouncedRouteKeyRef.current = "";
+    arrivedAnnouncedRef.current = false;
     setLastUpdatedAtMs(null);
   }, []);
 
@@ -574,9 +659,30 @@ export function useTuCaminoStore() {
     setSavedLinks(prefs.deleteSavedLink(shareCode));
   }, []);
 
+  const toggleFirstPersonMode = useCallback(() => {
+    unlockVoiceAudio();
+    void requestCompassPermission();
+    setFirstPersonMode((prev) => !prev);
+  }, []);
+
+  const toggleVoiceEnabled = useCallback(() => {
+    unlockVoiceAudio();
+    setVoiceEnabled((prev) => {
+      const next = !prev;
+      setVoiceEnabledPref(next);
+      if (next) {
+        speakWazeInstruction("Voz de navegación activada.", { force: true, interrupt: true });
+      }
+      return next;
+    });
+  }, []);
+
   return {
     hasLocationPermission,
     myLocation,
+    compassHeading,
+    firstPersonMode,
+    voiceEnabled,
     optimizationSettings,
     savedLinks,
     telemetry,
@@ -601,6 +707,8 @@ export function useTuCaminoStore() {
       isSearchingPlaces,
     },
     requestLocationPermission,
+    toggleFirstPersonMode,
+    toggleVoiceEnabled,
     updateHostAlias,
     setEcoMode,
     setOfflineMapCacheOnly,

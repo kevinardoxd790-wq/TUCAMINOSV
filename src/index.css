@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
 
 @font-face {
   font-family: "Space Grotesk";
@@ -23,37 +23,19 @@
 }
 
 :root {
-  --bg: #f4f7fb;
+  --bg: #ffffff;
   --surface: #ffffff;
-  --surface-variant: #e6eef6;
+  --surface-variant: #f8fafc;
   --on-surface: #0f172a;
-  --on-surface-variant: #475569;
-  --primary: #008f7a;
+  --on-surface-variant: #64748b;
+  --primary: #0f766e;
   --on-primary: #ffffff;
-  --primary-container: #c9f7ee;
-  --on-primary-container: #0b1320;
+  --primary-container: #f0fdfa;
+  --on-primary-container: #115e59;
   --secondary: #0284c7;
-  --tertiary: #f59e0b;
-  --error: #ef4444;
-  --outline: #cbd5e1;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b1320;
-    --surface: #131f33;
-    --surface-variant: #1b2b44;
-    --on-surface: #f1f5f9;
-    --on-surface-variant: #94a3b8;
-    --primary: #00d1b2;
-    --on-primary: #0b1320;
-    --primary-container: #063d36;
-    --on-primary-container: #c9f7ee;
-    --secondary: #38bdf8;
-    --tertiary: #f59e0b;
-    --error: #ef4444;
-    --outline: #243550;
-  }
+  --tertiary: #d97706;
+  --error: #dc2626;
+  --outline: #e2e8f0;
 }
 
 html,
@@ -76,21 +58,50 @@ body,
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Clean Leaflet container styling matching theme */
-.leaflet-container {
+/* Clean, formal white MapLibre Waze-style map styling */
+.maplibregl-map {
   font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  background-color: var(--bg);
+  background-color: #fbf8f3;
 }
 
-.leaflet-control-attribution {
+.maplibregl-ctrl-attrib {
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #64748b !important;
   font-size: 10px !important;
-  opacity: 0.75;
+  padding: 2px 6px !important;
+  border-top-left-radius: 8px;
+  backdrop-filter: blur(4px);
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #475569 !important;
+}
+
+.maplibregl-popup-content {
+  background: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px !important;
+  padding: 10px 12px !important;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.1) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: #ffffff !important;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @keyframes pulse-ring {
   0% {
     transform: scale(0.85);
-    opacity: 0.75;
+    opacity: 0.7;
   }
   70% {
     transform: scale(1.45);
@@ -103,5 +114,5 @@ body,
 }
 
 .user-dot-pulse {
-  animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+  animation: pulse-ring 2.2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
 }

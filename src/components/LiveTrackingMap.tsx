@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import L from "leaflet";
+import * as maplibregl from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import {
   ActiveRoute,
   ElSalvadorPlace,
@@ -9,338 +10,549 @@ import {
   TravelMode,
 } from "../types/beacon";
 import { DEFAULT_LAT, DEFAULT_LNG } from "../services/elSalvadorPlaces";
+import { computeRouteInitialBearing } from "../services/compassEngine";
 
-const TILE_CACHE_NAME = "tucaminosv-osm-tiles-v1";
-const OSM_TILE_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+if (typeof window !== "undefined") {
+  maplibregl.setWorkerUrl(new URL(maplibreWorkerUrl, window.location.href).href);
+}
 
-class CachedOsmLayer extends L.TileLayer {
-  offlineOnly = false;
+const WAZE_STYLE_URL = "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json";
+const TILE_CACHE_NAME = "tucaminosv-waze-tiles-v1";
+const ROUTE_SOURCE_ID = "tucaminosv-route-source";
+const ROUTE_CASING_LAYER_ID = "tucaminosv-route-casing";
+const ROUTE_LINE_LAYER_ID = "tucaminosv-route-line";
 
-  override createTile(coords: L.Coords, done: L.DoneCallback): HTMLElement {
-    const tile = document.createElement("img");
-    tile.alt = "";
-    tile.setAttribute("role", "presentation");
-    tile.crossOrigin = "anonymous";
+function createSkyBlueArrowElement(): HTMLDivElement {
+  const wrapper = document.createElement("div");
+  wrapper.style.width = "54px";
+  wrapper.style.height = "54px";
+  wrapper.style.display = "flex";
+  wrapper.style.alignItems = "center";
+  wrapper.style.justifyContent = "center";
+  wrapper.style.pointerEvents = "none";
 
-    const url = this.getTileUrl(coords);
+  wrapper.innerHTML = `
+    <div style="position:relative;width:54px;height:54px;display:flex;align-items:center;justify-content:center;">
+      <div class="user-dot-pulse" style="position:absolute;width:44px;height:44px;border-radius:9999px;background:rgba(56,189,248,0.35);"></div>
+      <svg width="42" height="42" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 4px 10px rgba(2,132,199,0.45));">
+        <path d="M24 5L40 39L24 31.5L8 39L24 5Z" fill="#38BDF8" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="round"/>
+        <path d="M24 9.5L34.5 34L24 29.2V9.5Z" fill="#0EA5E9" opacity="0.45"/>
+      </svg>
+    </div>
+  `;
+  return wrapper;
+}
 
-    const finishWithBlank = () => {
-      tile.src =
-        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-      done(undefined, tile);
+function createDestinationPinElement(): HTMLDivElement {
+  const wrapper = document.createElement("div");
+  wrapper.style.width = "40px";
+  wrapper.style.height = "40px";
+  wrapper.style.display = "flex";
+  wrapper.style.alignItems = "center";
+  wrapper.style.justifyContent = "center";
+  wrapper.style.cursor = "pointer";
+
+  wrapper.innerHTML = `
+    <div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
+      <div style="position:absolute;width:36px;height:36px;border-radius:9999px;background:rgba(14,165,233,0.22);"></div>
+      <div style="position:relative;width:24px;height:24px;border-radius:9999px;background:#0284C7;border:3px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(15,23,42,0.3);">
+        <div style="width:7px;height:7px;border-radius:9999px;background:#FFFFFF;"></div>
+      </div>
+    </div>
+  `;
+  return wrapper;
+}
+
+interface RouteFeatureCollection {
+  type: "FeatureCollection";
+  features: Array<{
+    type: "Feature";
+    properties: Record<string, never>;
+    geometry: {
+      type: "LineString";
+      coordinates: [number, number][];
     };
+  }>;
+}
 
-    const loadTile = async () => {
-      try {
-        if ("caches" in window) {
-          const cache = await caches.open(TILE_CACHE_NAME);
-          const cached = await cache.match(url);
-          if (cached) {
-            const blob = await cached.blob();
-            const objUrl = URL.createObjectURL(blob);
-            tile.onload = () => {
-              URL.revokeObjectURL(objUrl);
-              done(undefined, tile);
-            };
-            tile.onerror = () => {
-              URL.revokeObjectURL(objUrl);
-              done(undefined, tile);
-            };
-            tile.src = objUrl;
-            return;
-          }
-          if (this.offlineOnly) {
-            finishWithBlank();
-            return;
-          }
-          const resp = await fetch(url, { mode: "cors" });
-          if (resp.ok) {
-            const clone = resp.clone();
-            void cache.put(url, clone);
-            const blob = await resp.blob();
-            const objUrl = URL.createObjectURL(blob);
-            tile.onload = () => {
-              URL.revokeObjectURL(objUrl);
-              done(undefined, tile);
-            };
-            tile.onerror = () => {
-              URL.revokeObjectURL(objUrl);
-              done(undefined, tile);
-            };
-            tile.src = objUrl;
-            return;
-          }
-        }
-      } catch {
-        if (this.offlineOnly) {
-          finishWithBlank();
-          return;
-        }
-      }
+function buildRouteFeatureCollection(
+  myLocation: GpsReading | null,
+  targetPt: [number, number] | null,
+  activeRoute: ActiveRoute | null
+): RouteFeatureCollection {
+  const coords: [number, number][] =
+    activeRoute && activeRoute.points.length >= 2
+      ? activeRoute.points.map((p) => [p.lng, p.lat])
+      : myLocation && targetPt
+        ? [
+            [myLocation.lng, myLocation.lat],
+            [targetPt[0], targetPt[1]],
+          ]
+        : [];
 
-      if (this.offlineOnly) {
-        finishWithBlank();
-        return;
-      }
-
-      tile.onload = () => done(undefined, tile);
-      tile.onerror = (err) => done(err as unknown as Error, tile);
-      tile.src = url;
-    };
-
-    void loadTile();
-    return tile;
+  if (coords.length < 2) {
+    return { type: "FeatureCollection", features: [] };
   }
-}
 
-function latLngToTile(lat: number, lng: number, zoom: number): { x: number; y: number } {
-  const n = Math.pow(2, zoom);
-  const x = Math.floor(((lng + 180) / 360) * n);
-  const latRad = (lat * Math.PI) / 180;
-  const y = Math.floor(
-    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
-  );
-  return { x, y };
-}
-
-function createUserDotIcon(): L.DivIcon {
-  return L.divIcon({
-    className: "",
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-    html: `
-      <div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;">
-        <div class="user-dot-pulse" style="position:absolute;width:28px;height:28px;border-radius:9999px;background:rgba(56,189,248,0.45);"></div>
-        <div style="position:relative;width:16px;height:16px;border-radius:9999px;background:#38BDF8;border:3px solid #FFFFFF;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></div>
-      </div>
-    `,
-  });
-}
-
-function createTargetPinIcon(): L.DivIcon {
-  return L.divIcon({
-    className: "",
-    iconSize: [40, 40],
-    iconAnchor: [20, 20],
-    html: `
-      <div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
-        <div style="position:absolute;width:36px;height:36px;border-radius:9999px;background:rgba(0,209,178,0.28);"></div>
-        <div style="position:relative;width:24px;height:24px;border-radius:9999px;background:#00D1B2;border:3px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(0,0,0,0.4);">
-          <div style="width:7px;height:7px;border-radius:9999px;background:#FFFFFF;"></div>
-        </div>
-      </div>
-    `,
-  });
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "LineString",
+          coordinates: coords,
+        },
+      },
+    ],
+  };
 }
 
 interface LiveTrackingMapProps {
   myLocation: GpsReading | null;
+  compassHeading: number | null;
   targetBeacon: LiveBeacon | null;
   selectedPlace: ElSalvadorPlace | null;
   activeRoute: ActiveRoute | null;
   trafficAlert: TrafficAlert | null;
   travelMode: TravelMode;
+  firstPersonMode: boolean;
   offlineCacheOnly: boolean;
   recenterSignal: number;
   precacheSignal: number;
+  zoomInSignal: number;
+  zoomOutSignal: number;
   onMapTap: (lat: number, lng: number) => void;
+  onUserPanMap: () => void;
   onPrecacheStatus: (message: string) => void;
 }
 
 export function LiveTrackingMap({
   myLocation,
+  compassHeading,
   targetBeacon,
   selectedPlace,
   activeRoute,
   trafficAlert,
   travelMode,
+  firstPersonMode,
   offlineCacheOnly,
   recenterSignal,
   precacheSignal,
+  zoomInSignal,
+  zoomOutSignal,
   onMapTap,
+  onUserPanMap,
   onPrecacheStatus,
 }: LiveTrackingMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const tileLayerRef = useRef<CachedOsmLayer | null>(null);
-  const overlaysRef = useRef<L.LayerGroup | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const styleLoadedRef = useRef(false);
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const targetMarkerRef = useRef<maplibregl.Marker | null>(null);
   const lastAutoFramedKeyRef = useRef<string>("");
+  const userInteractingRef = useRef(false);
+
   const onMapTapRef = useRef(onMapTap);
   onMapTapRef.current = onMapTap;
+  const onUserPanMapRef = useRef(onUserPanMap);
+  onUserPanMapRef.current = onUserPanMap;
 
-  // Initialize Leaflet map
+  // Determine active heading: GPS heading when moving, else device compass, else next route segment
+  const getActiveHeading = (): number => {
+    if (myLocation && myLocation.speedMps >= 1.5 && myLocation.bearingDeg > 0) {
+      return myLocation.bearingDeg;
+    }
+    if (compassHeading !== null) {
+      return compassHeading;
+    }
+    if (activeRoute && activeRoute.points.length >= 2) {
+      const originLat = myLocation?.lat ?? activeRoute.points[0].lat;
+      const originLng = myLocation?.lng ?? activeRoute.points[0].lng;
+      const nextPt = activeRoute.points[Math.min(3, activeRoute.points.length - 1)];
+      return computeRouteInitialBearing(originLat, originLng, nextPt.lat, nextPt.lng);
+    }
+    if (myLocation && (targetBeacon || selectedPlace)) {
+      const tLat = targetBeacon?.lat ?? selectedPlace?.lat ?? originFallbackLat(myLocation);
+      const tLng = targetBeacon?.lng ?? selectedPlace?.lng ?? originFallbackLng(myLocation);
+      return computeRouteInitialBearing(myLocation.lat, myLocation.lng, tLat, tLng);
+    }
+    return 0;
+  };
+
+  function originFallbackLat(loc: GpsReading | null) {
+    return loc?.lat ?? DEFAULT_LAT;
+  }
+  function originFallbackLng(loc: GpsReading | null) {
+    return loc?.lng ?? DEFAULT_LNG;
+  }
+
+  // Initialize MapLibre GL Waze-style 3D map
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const map = L.map(containerRef.current, {
-      center: [DEFAULT_LAT, DEFAULT_LNG],
-      zoom: 13,
-      zoomControl: false,
-      attributionControl: true,
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: WAZE_STYLE_URL,
+      center: [DEFAULT_LNG, DEFAULT_LAT],
+      zoom: 13.5,
+      pitch: firstPersonMode ? 62 : 0,
+      bearing: 0,
+      attributionControl: { compact: true },
     });
 
-    const tileLayer = new CachedOsmLayer(OSM_TILE_TEMPLATE, {
-      maxZoom: 19,
-      attribution: "&copy; OpenStreetMap",
+    const ensureRouteLayers = () => {
+      if (!map.getSource(ROUTE_SOURCE_ID)) {
+        map.addSource(ROUTE_SOURCE_ID, {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] },
+        });
+      }
+      if (!map.getLayer(ROUTE_CASING_LAYER_ID)) {
+        map.addLayer({
+          id: ROUTE_CASING_LAYER_ID,
+          type: "line",
+          source: ROUTE_SOURCE_ID,
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#0369A1",
+            "line-width": 11,
+            "line-opacity": 0.92,
+          },
+        });
+      }
+      if (!map.getLayer(ROUTE_LINE_LAYER_ID)) {
+        map.addLayer({
+          id: ROUTE_LINE_LAYER_ID,
+          type: "line",
+          source: ROUTE_SOURCE_ID,
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#38BDF8",
+            "line-width": 6.5,
+            "line-opacity": 1,
+          },
+        });
+      }
+    };
+
+    map.on("load", () => {
+      styleLoadedRef.current = true;
+      ensureRouteLayers();
     });
-    tileLayer.offlineOnly = offlineCacheOnly;
-    tileLayer.addTo(map);
 
-    const overlays = L.layerGroup().addTo(map);
+    map.on("click", (e: maplibregl.MapMouseEvent) => {
+      onMapTapRef.current(e.lngLat.lat, e.lngLat.lng);
+    });
 
-    map.on("click", (e: L.LeafletMouseEvent) => {
-      onMapTapRef.current(e.latlng.lat, e.latlng.lng);
+    map.on("dragstart", () => {
+      userInteractingRef.current = true;
+      onUserPanMapRef.current();
     });
 
     mapRef.current = map;
-    tileLayerRef.current = tileLayer;
-    overlaysRef.current = overlays;
 
     return () => {
+      userMarkerRef.current?.remove();
+      targetMarkerRef.current?.remove();
+      userMarkerRef.current = null;
+      targetMarkerRef.current = null;
+      styleLoadedRef.current = false;
       map.remove();
       mapRef.current = null;
-      tileLayerRef.current = null;
-      overlaysRef.current = null;
     };
   }, []);
 
-  // Update offline cache mode on tile layer
-  useEffect(() => {
-    if (tileLayerRef.current) {
-      tileLayerRef.current.offlineOnly = offlineCacheOnly;
-      if (!offlineCacheOnly) {
-        tileLayerRef.current.redraw();
-      }
-    }
-  }, [offlineCacheOnly]);
-
-  const focusMap = (
-    map: L.Map,
-    myPt: [number, number] | null,
-    targetPt: [number, number] | null,
-    streetPts: [number, number][]
-  ) => {
-    const allPts: [number, number][] = [];
-    if (myPt) allPts.push(myPt);
-    if (targetPt) allPts.push(targetPt);
-    if (streetPts.length >= 2) {
-      allPts.push(streetPts[0]);
-      allPts.push(streetPts[Math.floor(streetPts.length / 2)]);
-      allPts.push(streetPts[streetPts.length - 1]);
-    }
-
-    if (allPts.length >= 2) {
-      const bounds = L.latLngBounds(allPts);
-      map.fitBounds(bounds, { padding: [70, 140], maxZoom: 16, animate: true });
-    } else if (targetPt) {
-      map.setView(targetPt, 16, { animate: true });
-    } else if (myPt) {
-      map.setView(myPt, 15.5, { animate: true });
-    } else {
-      map.setView([DEFAULT_LAT, DEFAULT_LNG], 13, { animate: true });
-    }
-  };
-
-  // Update markers & route polyline
+  // Update route source & colors
   useEffect(() => {
     const map = mapRef.current;
-    const overlays = overlaysRef.current;
-    if (!map || !overlays) return;
+    if (!map) return;
 
-    overlays.clearLayers();
-
-    const myPt: [number, number] | null = myLocation
-      ? [myLocation.lat, myLocation.lng]
-      : null;
-    const targetPt: [number, number] | null =
+    const targetLngLat: [number, number] | null =
       targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
-        ? [targetBeacon.lat, targetBeacon.lng]
+        ? [targetBeacon.lng, targetBeacon.lat]
         : selectedPlace
-          ? [selectedPlace.lat, selectedPlace.lng]
+          ? [selectedPlace.lng, selectedPlace.lat]
           : null;
 
-    const streetPts: [number, number][] =
-      activeRoute?.points.map((p) => [p.lat, p.lng] as [number, number]) ?? [];
-
-    if (streetPts.length >= 2) {
-      let casingColor = "#0F172A";
-      let innerColor = "#00E5C3";
-      if (trafficAlert?.type === "WRONG_WAY") {
-        casingColor = "#7F1D1D";
-        innerColor = "#EF4444";
-      } else if (travelMode === TravelMode.WALKING) {
-        casingColor = "#14532D";
-        innerColor = "#22C55E";
+    const applyUpdates = () => {
+      const src = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+      if (src) {
+        src.setData(buildRouteFeatureCollection(myLocation, targetLngLat, activeRoute));
       }
 
-      L.polyline(streetPts, {
-        color: casingColor,
-        weight: 10,
-        opacity: 0.88,
-        lineCap: "round",
-        lineJoin: "round",
-      }).addTo(overlays);
+      if (map.getLayer(ROUTE_CASING_LAYER_ID) && map.getLayer(ROUTE_LINE_LAYER_ID)) {
+        const isStraightFallback = !activeRoute || activeRoute.points.length < 2;
+        if (trafficAlert?.type === "WRONG_WAY") {
+          map.setPaintProperty(ROUTE_CASING_LAYER_ID, "line-color", "#7F1D1D");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-color", "#EF4444");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-dasharray", undefined);
+        } else if (travelMode === TravelMode.WALKING) {
+          map.setPaintProperty(ROUTE_CASING_LAYER_ID, "line-color", "#14532D");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-color", "#22C55E");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-dasharray", [1.5, 1.5]);
+        } else if (isStraightFallback) {
+          map.setPaintProperty(ROUTE_CASING_LAYER_ID, "line-color", "#CBD5E1");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-color", "#38BDF8");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-dasharray", [2, 2]);
+        } else {
+          // Crisp Waze-style sky-blue route matching the sky-blue navigation arrow
+          map.setPaintProperty(ROUTE_CASING_LAYER_ID, "line-color", "#0369A1");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-color", "#38BDF8");
+          map.setPaintProperty(ROUTE_LINE_LAYER_ID, "line-dasharray", undefined);
+        }
+      }
+    };
 
-      L.polyline(streetPts, {
-        color: innerColor,
-        weight: 6,
-        opacity: 1,
-        lineCap: "round",
-        lineJoin: "round",
-      }).addTo(overlays);
-    } else if (myPt && targetPt) {
-      L.polyline([myPt, targetPt], {
-        color: "#64748B",
-        weight: 5,
-        dashArray: "8 8",
-        opacity: 0.85,
-      }).addTo(overlays);
+    if (styleLoadedRef.current) {
+      applyUpdates();
+    } else {
+      map.once("load", applyUpdates);
+    }
+  }, [myLocation, targetBeacon, selectedPlace, activeRoute, trafficAlert, travelMode]);
+
+  // Update sky-blue arrow marker & destination marker
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const heading = getActiveHeading();
+
+    // Sky-blue user arrow (always shown when GPS available, or at San Salvador start if previewing route)
+    const arrowPos: [number, number] | null = myLocation
+      ? [myLocation.lng, myLocation.lat]
+      : activeRoute && activeRoute.points.length >= 2
+        ? [activeRoute.points[0].lng, activeRoute.points[0].lat]
+        : null;
+
+    if (arrowPos) {
+      if (!userMarkerRef.current) {
+        userMarkerRef.current = new maplibregl.Marker({
+          element: createSkyBlueArrowElement(),
+          anchor: "center",
+          rotationAlignment: "map",
+          pitchAlignment: "map",
+        })
+          .setLngLat(arrowPos)
+          .setRotation(heading)
+          .addTo(map);
+      } else {
+        userMarkerRef.current.setLngLat(arrowPos);
+        userMarkerRef.current.setRotation(heading);
+      }
+    } else if (userMarkerRef.current) {
+      userMarkerRef.current.remove();
+      userMarkerRef.current = null;
     }
 
-    if (myPt) {
-      L.marker(myPt, { icon: createUserDotIcon(), zIndexOffset: 500 })
-        .bindTooltip("Tu ubicación", { direction: "top" })
-        .addTo(overlays);
-    }
+    const targetPos: [number, number] | null =
+      targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+        ? [targetBeacon.lng, targetBeacon.lat]
+        : selectedPlace
+          ? [selectedPlace.lng, selectedPlace.lat]
+          : null;
 
-    if (targetPt) {
+    if (targetPos) {
       const title = targetBeacon?.hostAlias || selectedPlace?.name || "Destino";
       const snippet = targetBeacon
         ? `Código: ${targetBeacon.shareCode}`
         : selectedPlace?.department || "";
-      L.marker(targetPt, { icon: createTargetPinIcon(), zIndexOffset: 600 })
-        .bindPopup(`<strong>${title}</strong>${snippet ? `<br/><span>${snippet}</span>` : ""}`)
-        .addTo(overlays);
+      const popupHtml = `<div style="font-size:12px;"><strong>${title}</strong>${
+        snippet ? `<div style="color:#64748b;margin-top:2px;">${snippet}</div>` : ""
+      }</div>`;
+
+      if (!targetMarkerRef.current) {
+        targetMarkerRef.current = new maplibregl.Marker({
+          element: createDestinationPinElement(),
+          anchor: "center",
+        })
+          .setLngLat(targetPos)
+          .setPopup(new maplibregl.Popup({ offset: 18 }).setHTML(popupHtml))
+          .addTo(map);
+      } else {
+        targetMarkerRef.current.setLngLat(targetPos);
+        targetMarkerRef.current.getPopup()?.setHTML(popupHtml);
+      }
+    } else if (targetMarkerRef.current) {
+      targetMarkerRef.current.remove();
+      targetMarkerRef.current = null;
     }
+  }, [myLocation, compassHeading, targetBeacon, selectedPlace, activeRoute]);
+
+  // First-person camera tracking: rotate view with arrow & tilt 3D perspective
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !firstPersonMode || userInteractingRef.current) return;
+
+    const focusPoint: [number, number] | null = myLocation
+      ? [myLocation.lng, myLocation.lat]
+      : activeRoute && activeRoute.points.length >= 2
+        ? [activeRoute.points[0].lng, activeRoute.points[0].lat]
+        : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+          ? [targetBeacon.lng, targetBeacon.lat]
+          : selectedPlace
+            ? [selectedPlace.lng, selectedPlace.lat]
+            : null;
+
+    if (!focusPoint) return;
+
+    const heading = getActiveHeading();
+    map.easeTo({
+      center: focusPoint,
+      zoom: 17.3,
+      pitch: 62,
+      bearing: heading,
+      padding: { top: 95, bottom: 75, left: 20, right: 20 },
+      duration: 240,
+      easing: (t: number) => t,
+    });
+  }, [firstPersonMode, myLocation, compassHeading, activeRoute, targetBeacon, selectedPlace]);
+
+  // Switch cleanly between 1st-person 3D and 2D overview when mode toggles or target changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!firstPersonMode) {
+      // Reset to flat 2D overview & frame full route
+      const targetPos: [number, number] | null =
+        targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+          ? [targetBeacon.lng, targetBeacon.lat]
+          : selectedPlace
+            ? [selectedPlace.lng, selectedPlace.lat]
+            : null;
+      const myPos: [number, number] | null = myLocation
+        ? [myLocation.lng, myLocation.lat]
+        : null;
+
+      const allPts: [number, number][] = [];
+      if (myPos) allPts.push(myPos);
+      if (targetPos) allPts.push(targetPos);
+      if (activeRoute && activeRoute.points.length >= 2) {
+        allPts.push([activeRoute.points[0].lng, activeRoute.points[0].lat]);
+        const mid = activeRoute.points[Math.floor(activeRoute.points.length / 2)];
+        allPts.push([mid.lng, mid.lat]);
+        const last = activeRoute.points[activeRoute.points.length - 1];
+        allPts.push([last.lng, last.lat]);
+      }
+
+      if (allPts.length >= 2) {
+        const bounds = allPts.reduce(
+          (b, coord) => b.extend(coord),
+          new maplibregl.LngLatBounds(allPts[0], allPts[0])
+        );
+        map.fitBounds(bounds, {
+          padding: { top: 90, bottom: 85, left: 50, right: 50 },
+          maxZoom: 16,
+          pitch: 0,
+          bearing: 0,
+          duration: 500,
+        });
+      } else {
+        map.easeTo({
+          center: targetPos || myPos || [DEFAULT_LNG, DEFAULT_LAT],
+          zoom: targetPos || myPos ? 15.5 : 13.5,
+          pitch: 0,
+          bearing: 0,
+          padding: { top: 0, bottom: 0, left: 0, right: 0 },
+          duration: 450,
+        });
+      }
+      return;
+    }
+
+    // Re-enable auto-follow when entering 1st person
+    userInteractingRef.current = false;
+  }, [firstPersonMode]);
+
+  // Auto-frame when target code/place first loads (if in 2D)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || firstPersonMode) return;
 
     const frameKey = `${targetBeacon?.shareCode ?? ""}|${
       selectedPlace ? `${selectedPlace.lat},${selectedPlace.lng}` : ""
-    }|${myPt ? 1 : 0}|${streetPts.length > 0 ? 2 : 0}`;
+    }`;
+    if (frameKey === "|" || lastAutoFramedKeyRef.current === frameKey) return;
+    lastAutoFramedKeyRef.current = frameKey;
 
-    if (frameKey !== "||0|0" && lastAutoFramedKeyRef.current !== frameKey) {
-      lastAutoFramedKeyRef.current = frameKey;
-      focusMap(map, myPt, targetPt, streetPts);
+    const targetPos: [number, number] | null =
+      targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+        ? [targetBeacon.lng, targetBeacon.lat]
+        : selectedPlace
+          ? [selectedPlace.lng, selectedPlace.lat]
+          : null;
+
+    if (targetPos) {
+      map.easeTo({ center: targetPos, zoom: 15.5, duration: 500 });
     }
-  }, [myLocation, targetBeacon, selectedPlace, activeRoute, trafficAlert, travelMode]);
+  }, [targetBeacon, selectedPlace, firstPersonMode]);
 
-  // Manual recenter
+  // Recenter button re-locks 1st person or frames overview
   useEffect(() => {
     if (recenterSignal <= 0 || !mapRef.current) return;
-    const myPt: [number, number] | null = myLocation
-      ? [myLocation.lat, myLocation.lng]
-      : null;
-    const targetPt: [number, number] | null =
-      targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
-        ? [targetBeacon.lat, targetBeacon.lng]
-        : selectedPlace
-          ? [selectedPlace.lat, selectedPlace.lng]
-          : null;
-    const streetPts: [number, number][] =
-      activeRoute?.points.map((p) => [p.lat, p.lng] as [number, number]) ?? [];
-    focusMap(mapRef.current, myPt, targetPt, streetPts);
+    userInteractingRef.current = false;
+    const map = mapRef.current;
+    const heading = getActiveHeading();
+
+    if (firstPersonMode) {
+      const focusPoint: [number, number] = myLocation
+        ? [myLocation.lng, myLocation.lat]
+        : activeRoute && activeRoute.points.length >= 2
+          ? [activeRoute.points[0].lng, activeRoute.points[0].lat]
+          : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+            ? [targetBeacon.lng, targetBeacon.lat]
+            : selectedPlace
+              ? [selectedPlace.lng, selectedPlace.lat]
+              : [DEFAULT_LNG, DEFAULT_LAT];
+      map.easeTo({
+        center: focusPoint,
+        zoom: 17.3,
+        pitch: 62,
+        bearing: heading,
+        padding: { top: 95, bottom: 75, left: 20, right: 20 },
+        duration: 450,
+      });
+    } else {
+      const center: [number, number] = myLocation
+        ? [myLocation.lng, myLocation.lat]
+        : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+          ? [targetBeacon.lng, targetBeacon.lat]
+          : selectedPlace
+            ? [selectedPlace.lng, selectedPlace.lat]
+            : [DEFAULT_LNG, DEFAULT_LAT];
+      map.easeTo({
+        center,
+        zoom: 15.5,
+        pitch: 0,
+        bearing: 0,
+        padding: { top: 0, bottom: 0, left: 0, right: 0 },
+        duration: 450,
+      });
+    }
   }, [recenterSignal]);
 
-  // Precache tiles around active point for offline use
+  // Zoom +/-
+  useEffect(() => {
+    if (zoomInSignal > 0 && mapRef.current) {
+      mapRef.current.zoomIn({ duration: 220 });
+    }
+  }, [zoomInSignal]);
+
+  useEffect(() => {
+    if (zoomOutSignal > 0 && mapRef.current) {
+      mapRef.current.zoomOut({ duration: 220 });
+    }
+  }, [zoomOutSignal]);
+
+  // Precache vector tiles around active point for offline data saving
   useEffect(() => {
     if (precacheSignal <= 0) return;
     if (offlineCacheOnly) {
@@ -358,23 +570,34 @@ export function LiveTrackingMap({
         onPrecacheStatus("Tu navegador no soporta caché offline de mapas.");
         return;
       }
-      onPrecacheStatus("Guardando mapa de la zona en caché...");
+      onPrecacheStatus("Guardando mapa Waze de la zona en caché...");
       const cache = await caches.open(TILE_CACHE_NAME);
-      const delta = 0.015;
+      const delta = 0.02;
       const urls: string[] = [];
-      for (let z = 13; z <= 15; z++) {
-        const minTile = latLngToTile(centerLat + delta, centerLng - delta, z);
-        const maxTile = latLngToTile(centerLat - delta, centerLng + delta, z);
-        for (let x = minTile.x; x <= maxTile.x; x++) {
-          for (let y = minTile.y; y <= maxTile.y; y++) {
-            urls.push(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
+      for (let z = 12; z <= 14; z++) {
+        const n = Math.pow(2, z);
+        const minX = Math.floor(((centerLng - delta + 180) / 360) * n);
+        const maxX = Math.floor(((centerLng + delta + 180) / 360) * n);
+        const toY = (lat: number) => {
+          const rad = (lat * Math.PI) / 180;
+          return Math.floor(
+            ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n
+          );
+        };
+        const minY = toY(centerLat + delta);
+        const maxY = toY(centerLat - delta);
+        for (let x = minX; x <= maxX; x++) {
+          for (let y = minY; y <= maxY; y++) {
+            urls.push(
+              `https://tiles.basemaps.cartocdn.com/v/20261118-01/vectortiles/carto.streets/v2/${z}/${x}/${y}.mvt`
+            );
           }
         }
       }
+
       let failed = 0;
-      const limited = urls.slice(0, 60);
       await Promise.all(
-        limited.map(async (u) => {
+        urls.slice(0, 48).map(async (u) => {
           try {
             const existing = await cache.match(u);
             if (!existing) {
@@ -387,8 +610,9 @@ export function LiveTrackingMap({
           }
         })
       );
+
       if (failed === 0) {
-        onPrecacheStatus("Zona de El Salvador guardada para usar sin datos.");
+        onPrecacheStatus("Zona de El Salvador guardada en caché.");
       } else {
         onPrecacheStatus(`Zona guardada parcialmente (${failed} bloques pendientes).`);
       }
@@ -397,5 +621,5 @@ export function LiveTrackingMap({
     void runPrecache();
   }, [precacheSignal]);
 
-  return <div ref={containerRef} className="h-full w-full z-0" />;
+  return <div ref={containerRef} className="z-0 h-full w-full bg-[#fbf8f3]" />;
 }

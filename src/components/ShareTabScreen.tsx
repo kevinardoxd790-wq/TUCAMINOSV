@@ -112,15 +112,15 @@ export function ShareTabScreen({
   const activeEcoConfig = ECO_DATA_MODES[optimizationSettings.ecoMode];
 
   return (
-    <div className="h-full w-full overflow-y-auto px-4 py-4">
-      <div className="mx-auto flex w-full max-w-[580px] flex-col gap-4">
+    <div className="h-full w-full overflow-y-auto bg-slate-50/40 px-4 py-5">
+      <div className="mx-auto flex w-full max-w-[560px] flex-col gap-4">
         {broadcast.errorMessage && (
-          <div className="flex items-center justify-between gap-3 rounded-[16px] bg-[var(--error)]/15 p-3.5 text-sm text-[var(--error)]">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-white p-3.5 text-sm text-red-600 shadow-sm">
             <span className="flex-1">{broadcast.errorMessage}</span>
             <button
               type="button"
               onClick={onDismissError}
-              className="rounded-xl border border-[var(--error)]/40 px-3 py-1.5 text-xs font-semibold hover:bg-[var(--error)]/10"
+              className="rounded-xl border border-red-200 px-3 py-1.5 text-xs font-semibold hover:bg-red-50"
             >
               Cerrar
             </button>
@@ -128,45 +128,45 @@ export function ShareTabScreen({
         )}
 
         {copiedFeedback && (
-          <div className="rounded-[12px] bg-[var(--primary-container)] px-3.5 py-2.5 text-xs font-semibold text-[var(--on-primary-container)]">
+          <div className="rounded-xl border border-teal-200 bg-teal-50/80 px-3.5 py-2.5 text-xs font-semibold text-[var(--primary)]">
             {copiedFeedback}
           </div>
         )}
 
         {/* Hero Card */}
-        <div className="overflow-hidden rounded-[24px] border border-[var(--primary)]/25 bg-[var(--surface)] shadow-lg">
-          <div className="bg-gradient-to-b from-[var(--primary)]/10 to-transparent p-5">
+        <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_8px_28px_rgba(15,23,42,0.05)]">
+          <div className="p-5">
             {!activeCode ? (
               <div className="flex flex-col gap-4">
                 <div className="flex items-center gap-3.5">
                   <img
                     src={logoUrl}
                     alt="Logo de Tu Camino SV"
-                    className="h-14 w-14 shrink-0 rounded-[16px] object-cover shadow"
+                    className="h-14 w-14 shrink-0 rounded-2xl border border-slate-200 object-cover shadow-sm"
                   />
                   <div>
-                    <h2 className="font-display text-lg font-bold text-[var(--on-surface)]">
+                    <h2 className="font-display text-lg font-bold text-slate-900">
                       Comparte tu camino en vivo
                     </h2>
-                    <p className="text-xs leading-relaxed text-[var(--on-surface-variant)]">
+                    <p className="text-xs leading-relaxed text-slate-500">
                       Sin registro ni claves: escribe tu nombre y comparte tu movimiento en vivo.
                     </p>
                   </div>
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[var(--on-surface-variant)]">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-600">
                     Tu nombre o apodo (opcional)
                   </label>
-                  <div className="flex items-center gap-2 rounded-[14px] border border-[var(--outline)] bg-[var(--bg)]/60 px-3 py-2.5 focus-within:border-[var(--primary)]">
-                    <User className="h-4 w-4 shrink-0 text-[var(--on-surface-variant)]" />
+                  <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5 focus-within:border-[var(--primary)] focus-within:bg-white">
+                    <User className="h-4 w-4 shrink-0 text-slate-400" />
                     <input
                       type="text"
                       value={broadcast.hostAlias === "Mi ubicación" ? "" : broadcast.hostAlias}
                       onChange={(e) => onUpdateAlias(e.target.value)}
                       placeholder="Ej. Mamá, Carlos, Mi auto"
                       maxLength={40}
-                      className="w-full bg-transparent text-sm text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none"
+                      className="w-full bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -204,28 +204,28 @@ export function ShareTabScreen({
             ) : (
               <div className="flex flex-col gap-4">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-display text-lg font-bold text-[var(--on-surface)]">
+                  <h2 className="font-display text-lg font-bold text-slate-900">
                     Compartiendo en vivo
                   </h2>
                   <span
-                    className={`rounded-[10px] px-2.5 py-1 text-xs font-bold uppercase ${
+                    className={`rounded-xl px-2.5 py-1 text-xs font-bold uppercase ${
                       isPaused
-                        ? "bg-[var(--tertiary)]/15 text-[var(--tertiary)]"
-                        : "bg-[var(--primary)]/15 text-[var(--primary)]"
+                        ? "bg-amber-50 text-amber-700"
+                        : "bg-teal-50 text-[var(--primary)]"
                     }`}
                   >
                     {BEACON_STATUS_LABEL[broadcast.status]}
                   </span>
                 </div>
 
-                <div className="rounded-[14px] bg-[var(--surface-variant)] p-3.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--on-surface-variant)]">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     CÓDIGO Y ENLACE EN VIVO
                   </div>
                   <div className="font-display font-mono-code mt-1 text-2xl font-bold text-[var(--primary)]">
                     {formattedCode}
                   </div>
-                  <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--on-surface-variant)]">
+                  <div className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500">
                     <Link2 className="h-4 w-4 shrink-0" />
                     <span className="font-mono-code truncate">{shareUrl}</span>
                   </div>
@@ -235,15 +235,15 @@ export function ShareTabScreen({
                   <button
                     type="button"
                     onClick={handleShareWhatsApp}
-                    className="flex h-13 items-center justify-center gap-2 rounded-[14px] bg-[#16A34A] text-sm font-bold text-white shadow transition hover:opacity-95"
+                    className="flex h-12 items-center justify-center gap-2 rounded-xl bg-[#16A34A] text-sm font-semibold text-white shadow-sm transition hover:opacity-95"
                   >
-                    <MessageCircle className="h-5 w-5" />
+                    <MessageCircle className="h-4 w-4" />
                     <span>WhatsApp</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyLocation}
-                    className="flex h-13 items-center justify-center gap-2 rounded-[14px] border border-[var(--outline)] bg-[var(--surface)] text-sm font-semibold text-[var(--on-surface)] transition hover:bg-[var(--surface-variant)]"
+                    className="flex h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
                   >
                     <Copy className="h-4 w-4" />
                     <span>Copiar ubicación</span>
@@ -253,7 +253,7 @@ export function ShareTabScreen({
                 <button
                   type="button"
                   onClick={handleShareOther}
-                  className="mx-auto flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--primary)] hover:bg-[var(--primary)]/10"
+                  className="mx-auto flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--primary)] hover:bg-teal-50"
                 >
                   <Share2 className="h-4 w-4" />
                   <span>Enviar por otra app</span>
@@ -263,7 +263,7 @@ export function ShareTabScreen({
                   <button
                     type="button"
                     onClick={onTogglePause}
-                    className="flex h-12 items-center justify-center gap-1.5 rounded-[14px] border border-[var(--outline)] bg-[var(--surface)] text-sm font-semibold text-[var(--on-surface)] transition hover:bg-[var(--surface-variant)]"
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
                   >
                     {isPaused ? (
                       <>
@@ -280,7 +280,7 @@ export function ShareTabScreen({
                   <button
                     type="button"
                     onClick={onStopSharing}
-                    className="flex h-12 items-center justify-center gap-1.5 rounded-[14px] bg-[var(--error)] text-sm font-bold text-white shadow transition hover:opacity-95"
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-red-600 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700"
                   >
                     <Square className="h-4 w-4 fill-current" />
                     <span>Finalizar</span>
@@ -292,12 +292,12 @@ export function ShareTabScreen({
         </div>
 
         {/* Data Saver Controls Card */}
-        <div className="rounded-[24px] border border-[var(--outline)]/50 bg-[var(--surface)] p-4.5 shadow-sm">
+        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-[0_8px_28px_rgba(15,23,42,0.04)]">
           <div className="flex items-center gap-2.5">
             <Gauge className="h-5 w-5 shrink-0 text-[var(--primary)]" />
             <div>
-              <h3 className="text-sm font-bold text-[var(--on-surface)]">Ahorro de datos</h3>
-              <p className="text-xs text-[var(--on-surface-variant)]">
+              <h3 className="text-sm font-bold text-slate-900">Ahorro de datos</h3>
+              <p className="text-xs text-slate-500">
                 {activeEcoConfig.descriptionEs} ({activeEcoConfig.estConsumptionEs})
               </p>
             </div>
@@ -313,8 +313,8 @@ export function ShareTabScreen({
                   onClick={() => onSelectEcoMode(cfg.mode)}
                   className={`truncate rounded-xl border px-2 py-2 text-xs font-semibold transition ${
                     selected
-                      ? "border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]"
-                      : "border-[var(--outline)]/70 bg-transparent text-[var(--on-surface-variant)] hover:bg-[var(--surface-variant)]/40"
+                      ? "border-[var(--primary)] bg-teal-50 text-[var(--primary)]"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
                   {cfg.labelEs}
@@ -325,10 +325,10 @@ export function ShareTabScreen({
 
           <div className="mt-4 flex items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-semibold text-[var(--on-surface)]">
+              <div className="text-xs font-semibold text-slate-900">
                 Mapa solo en caché (0 B)
               </div>
-              <div className="text-[11px] text-[var(--on-surface-variant)]">
+              <div className="text-[11px] text-slate-500">
                 Usa mapas ya guardados y solo gasta en rutas.
               </div>
             </div>
@@ -342,7 +342,7 @@ export function ShareTabScreen({
               className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
                 optimizationSettings.offlineMapCacheOnly
                   ? "bg-[var(--primary)]"
-                  : "bg-[var(--outline)]"
+                  : "bg-slate-200"
               }`}
             >
               <span
@@ -355,21 +355,21 @@ export function ShareTabScreen({
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--outline)]/40 pt-3">
+          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3">
             <div>
-              <div className="text-[11px] text-[var(--on-surface-variant)]">Enviados</div>
+              <div className="text-[11px] text-slate-500">Enviados</div>
               <div className="font-mono-code text-sm font-bold text-[var(--primary)]">
                 {formatBytes(telemetry.bytesSent)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--on-surface-variant)]">Recibidos</div>
+              <div className="text-[11px] text-slate-500">Recibidos</div>
               <div className="font-mono-code text-sm font-bold text-[var(--primary)]">
                 {formatBytes(telemetry.bytesReceived)}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--on-surface-variant)]">Ahorrados</div>
+              <div className="text-[11px] text-slate-500">Ahorrados</div>
               <div className="font-mono-code text-sm font-bold text-[var(--primary)]">
                 {telemetry.skippedStationaryUpdates} quieto
               </div>
