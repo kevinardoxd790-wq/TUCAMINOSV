@@ -101,6 +101,7 @@ export default function App() {
               onDismissGpsError={store.dismissGpsError}
               onToggleFirstPerson={store.toggleFirstPersonMode}
               onToggleVoice={store.toggleVoiceEnabled}
+              onSelectTrackingIntent={store.setTrackingIntent}
               onQueryChanged={store.onSearchQueryChanged}
               onSearchCodeOrLink={store.openShareCodeOrLink}
               onShowElSalvadorPlaces={store.showAllElSalvadorPlaces}

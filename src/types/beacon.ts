@@ -56,6 +56,8 @@ export const ECO_DATA_MODES: Record<EcoDataMode, EcoModeConfig> = {
   },
 };
 
+export type TrackingIntent = "FOLLOW_DOT" | "NAVIGATE";
+
 export enum TravelMode {
   VEHICLE = "VEHICLE",
   WALKING = "WALKING",

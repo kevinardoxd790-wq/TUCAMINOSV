@@ -6,6 +6,7 @@ import {
   ElSalvadorPlace,
   GpsReading,
   LiveBeacon,
+  TrackingIntent,
   TrafficAlert,
   TravelMode,
 } from "../types/beacon";
@@ -45,18 +46,18 @@ function createSkyBlueArrowElement(): HTMLDivElement {
 
 function createDestinationPinElement(): HTMLDivElement {
   const wrapper = document.createElement("div");
-  wrapper.style.width = "40px";
-  wrapper.style.height = "40px";
+  wrapper.style.width = "46px";
+  wrapper.style.height = "46px";
   wrapper.style.display = "flex";
   wrapper.style.alignItems = "center";
   wrapper.style.justifyContent = "center";
   wrapper.style.cursor = "pointer";
 
   wrapper.innerHTML = `
-    <div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
-      <div style="position:absolute;width:36px;height:36px;border-radius:9999px;background:rgba(14,165,233,0.22);"></div>
-      <div style="position:relative;width:24px;height:24px;border-radius:9999px;background:#0284C7;border:3px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(15,23,42,0.3);">
-        <div style="width:7px;height:7px;border-radius:9999px;background:#FFFFFF;"></div>
+    <div style="position:relative;width:46px;height:46px;display:flex;align-items:center;justify-content:center;">
+      <div class="user-dot-pulse" style="position:absolute;width:42px;height:42px;border-radius:9999px;background:rgba(14,165,233,0.32);"></div>
+      <div style="position:relative;width:22px;height:22px;border-radius:9999px;background:#0284C7;border:3.5px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(2,132,199,0.45);">
+        <div style="width:6px;height:6px;border-radius:9999px;background:#FFFFFF;"></div>
       </div>
     </div>
   `;
@@ -114,6 +115,7 @@ interface LiveTrackingMapProps {
   compassHeading: number | null;
   targetBeacon: LiveBeacon | null;
   selectedPlace: ElSalvadorPlace | null;
+  trackingIntent: TrackingIntent;
   activeRoute: ActiveRoute | null;
   trafficAlert: TrafficAlert | null;
   travelMode: TravelMode;
@@ -134,6 +136,7 @@ export function LiveTrackingMap({
   compassHeading,
   targetBeacon,
   selectedPlace,
+  trackingIntent,
   activeRoute,
   trafficAlert,
   travelMode,
@@ -190,6 +193,8 @@ export function LiveTrackingMap({
 
   const firstPersonModeRef = useRef(firstPersonMode);
   firstPersonModeRef.current = firstPersonMode;
+  const trackingIntentRef = useRef(trackingIntent);
+  trackingIntentRef.current = trackingIntent;
   const hasTargetRef = useRef(Boolean(targetBeacon || selectedPlace));
   hasTargetRef.current = Boolean(targetBeacon || selectedPlace);
   const isBeaconTrackingRef = useRef(Boolean(targetBeacon));
@@ -394,6 +399,14 @@ export function LiveTrackingMap({
             bearing: u.active ? u.currentHeading : map.getBearing(),
             padding: { top: 95, bottom: 75, left: 20, right: 20 },
           });
+        } else if (
+          trackingIntentRef.current === "FOLLOW_DOT" &&
+          tg.active &&
+          isBeaconTrackingRef.current
+        ) {
+          if (targetMovedThisFrame) {
+            map.setCenter([tg.currentLng, tg.currentLat]);
+          }
         } else if (u.active && userMovedThisFrame && !hasTargetRef.current && hasAutoCenteredOnUserRef.current) {
           map.setCenter([u.currentLng, u.currentLat]);
         } else if (tg.active && targetMovedThisFrame && isBeaconTrackingRef.current && !hasMyLocationRef.current) {
@@ -433,7 +446,11 @@ export function LiveTrackingMap({
     const applyUpdates = () => {
       const src = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
       if (src) {
-        src.setData(buildRouteFeatureCollection(myLocation, targetLngLat, activeRoute));
+        src.setData(
+          trackingIntent === "FOLLOW_DOT" && targetBeacon
+            ? { type: "FeatureCollection", features: [] }
+            : buildRouteFeatureCollection(myLocation, targetLngLat, activeRoute)
+        );
       }
 
       if (map.getLayer(ROUTE_CASING_LAYER_ID) && map.getLayer(ROUTE_LINE_LAYER_ID)) {
@@ -464,7 +481,7 @@ export function LiveTrackingMap({
     } else {
       map.once("load", applyUpdates);
     }
-  }, [myLocation, targetBeacon, selectedPlace, activeRoute, trafficAlert, travelMode]);
+  }, [myLocation, targetBeacon, selectedPlace, trackingIntent, activeRoute, trafficAlert, travelMode]);
 
   // Feed target positions & headings into the 60 FPS interpolator
   useEffect(() => {
@@ -707,7 +724,7 @@ export function LiveTrackingMap({
     const map = mapRef.current;
     if (!map || firstPersonMode) return;
 
-    const frameKey = `${targetBeacon?.shareCode ?? ""}|${
+    const frameKey = `${targetBeacon?.shareCode ?? ""}|${trackingIntent}|${
       selectedPlace ? `${selectedPlace.lat},${selectedPlace.lng}` : ""
     }`;
 
@@ -720,10 +737,18 @@ export function LiveTrackingMap({
 
     if (!targetPos) return;
 
-    if (frameKey !== "|" && lastAutoFramedKeyRef.current !== frameKey) {
+    if (frameKey !== "||" && lastAutoFramedKeyRef.current !== frameKey) {
       lastAutoFramedKeyRef.current = frameKey;
       userInteractingRef.current = false;
-      if (myLocation) {
+      if (trackingIntent === "FOLLOW_DOT" && targetBeacon) {
+        map.easeTo({
+          center: targetPos,
+          zoom: 16.5,
+          pitch: 0,
+          bearing: 0,
+          duration: 500,
+        });
+      } else if (myLocation) {
         const bounds = new maplibregl.LngLatBounds(
           [myLocation.lng, myLocation.lat],
           [myLocation.lng, myLocation.lat]
@@ -739,8 +764,14 @@ export function LiveTrackingMap({
       return;
     }
 
-    // Keep both markers visible in 2D mode if targetBeacon moves outside viewport
-    if (targetBeacon && myLocation && !userInteractingRef.current && !map.getBounds().contains(targetPos)) {
+    // In NAVIGATE 2D overview, keep both markers in viewport if target moves outside
+    if (
+      trackingIntent === "NAVIGATE" &&
+      targetBeacon &&
+      myLocation &&
+      !userInteractingRef.current &&
+      !map.getBounds().contains(targetPos)
+    ) {
       const bounds = new maplibregl.LngLatBounds(
         [myLocation.lng, myLocation.lat],
         [myLocation.lng, myLocation.lat]
@@ -751,7 +782,7 @@ export function LiveTrackingMap({
         duration: 450,
       });
     }
-  }, [targetBeacon, selectedPlace, firstPersonMode, myLocation]);
+  }, [targetBeacon, selectedPlace, trackingIntent, firstPersonMode, myLocation]);
 
   // Recenter button centers directly on user's real GPS (or 1st-person follow)
   useEffect(() => {
@@ -778,19 +809,35 @@ export function LiveTrackingMap({
     }
   }, [recenterSignal]);
 
-  // Fit-route button ("Enfocar") frames full route between real user location and destination
+  // Fit-route / Follow-dot button ("Enfocar" or "Seguir puntito")
   useEffect(() => {
     if (fitRouteSignal <= 0 || !mapRef.current) return;
     const map = mapRef.current;
-    // Pause 1st-person auto-follow briefly if framing entire route so user sees the full overview
-    userInteractingRef.current = firstPersonMode;
 
-    const targetPos: [number, number] | null =
-      targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
+    const tg = targetAnimRef.current;
+    const targetPos: [number, number] | null = tg.active
+      ? [tg.currentLng, tg.currentLat]
+      : targetBeacon && (targetBeacon.lat !== 0 || targetBeacon.lng !== 0)
         ? [targetBeacon.lng, targetBeacon.lat]
         : selectedPlace
           ? [selectedPlace.lng, selectedPlace.lat]
           : null;
+
+    if (trackingIntent === "FOLLOW_DOT" && targetPos) {
+      userInteractingRef.current = false;
+      map.easeTo({
+        center: targetPos,
+        zoom: 16.5,
+        pitch: 0,
+        bearing: 0,
+        duration: 450,
+      });
+      return;
+    }
+
+    // Pause 1st-person auto-follow briefly if framing entire route so user sees the full overview
+    userInteractingRef.current = firstPersonMode;
+
     const myPos: [number, number] | null = myLocation
       ? [myLocation.lng, myLocation.lat]
       : null;

@@ -11,6 +11,7 @@ import {
   OptimizationSettings,
   SavedBeaconLink,
   TelemetryStats,
+  TrackingIntent,
   TrafficAlert,
   TravelMode,
 } from "../types/beacon";
@@ -98,6 +99,7 @@ export function useTuCaminoStore() {
   // Tracking state
   const [activeCode, setActiveCode] = useState<string | null>(null);
   const [trackedBeacon, setTrackedBeacon] = useState<LiveBeacon | null>(null);
+  const [trackingIntent, setTrackingIntentState] = useState<TrackingIntent>("FOLLOW_DOT");
   const [isTrackingLoading, setIsTrackingLoading] = useState(false);
   const [trackingError, setTrackingError] = useState<string | null>(null);
   const [showUpdatedBanner, setShowUpdatedBanner] = useState(false);
@@ -223,9 +225,9 @@ export function useTuCaminoStore() {
     });
   }, [hasLocationPermission, firstPersonMode]);
 
-  // Announce Waze-style Spanish voice instructions for new route, alerts, and arrival
+  // Announce Waze-style Spanish voice instructions for new route, alerts, and arrival (only when navigating)
   useEffect(() => {
-    if (!voiceEnabled) return;
+    if (!voiceEnabled || trackingIntent !== "NAVIGATE") return;
     if (trafficAlert?.type === "WRONG_WAY") {
       speakWazeInstruction(
         "¡Cuidado! Vas en sentido contrario. Da la vuelta cuando sea seguro.",
@@ -265,7 +267,7 @@ export function useTuCaminoStore() {
         speakWazeInstruction(`En marcha. ${msg}`, { force: true, interrupt: true });
       }
     }
-  }, [voiceEnabled, activeRoute, trafficAlert, myLocation]);
+  }, [voiceEnabled, trackingIntent, activeRoute, trafficAlert, myLocation]);
 
   // Request GPS & Compass permission explicitly (returns latest reading or null)
   const requestLocationPermission = useCallback(async (): Promise<GpsReading | null> => {
@@ -411,7 +413,7 @@ export function useTuCaminoStore() {
     return unsubscribe;
   }, [activeCode]);
 
-  // Compute street route & evaluate traffic rules whenever destination/GPS/mode changes
+  // Compute street route & evaluate traffic rules ONLY when user chooses "Ir a esa ubicación" (NAVIGATE)
   useEffect(() => {
     const dest =
       trackedBeacon && (trackedBeacon.lat !== 0 || trackedBeacon.lng !== 0)
@@ -420,7 +422,7 @@ export function useTuCaminoStore() {
           ? { lat: selectedPlace.lat, lng: selectedPlace.lng }
           : null;
 
-    if (!dest || !myLocation) {
+    if (!dest || !myLocation || trackingIntent !== "NAVIGATE") {
       setActiveRoute(null);
       setTrafficAlert(null);
       setRouteError(null);
@@ -481,7 +483,7 @@ export function useTuCaminoStore() {
           setRouteError(err instanceof Error ? err.message : "No se pudo calcular la ruta");
         }
       });
-  }, [myLocation, trackedBeacon, selectedPlace, travelMode, activeRoute]);
+  }, [myLocation, trackedBeacon, selectedPlace, travelMode, trackingIntent, activeRoute]);
 
   const updateHostAlias = useCallback((alias: string) => {
     const clean = alias.slice(0, 40);
@@ -625,6 +627,28 @@ export function useTuCaminoStore() {
     }
   }, []);
 
+  const setTrackingIntent = useCallback(
+    (intent: TrackingIntent) => {
+      setTrackingIntentState(intent);
+      if (intent === "NAVIGATE") {
+        unlockVoiceAudio();
+        void requestCompassPermission();
+        if (!myLocation) {
+          void requestLocationPermission();
+        }
+        setFirstPersonMode(true);
+        arrivedAnnouncedRef.current = false;
+        lastAnnouncedRouteKeyRef.current = "";
+      } else {
+        setFirstPersonMode(false);
+        setActiveRoute(null);
+        setTrafficAlert(null);
+        setRouteError(null);
+      }
+    },
+    [myLocation, requestLocationPermission]
+  );
+
   const selectElSalvadorPlace = useCallback(
     (place: ElSalvadorPlace) => {
       unlockVoiceAudio();
@@ -636,6 +660,7 @@ export function useTuCaminoStore() {
       setInputError(null);
       setPlaceSuggestions([]);
       setSelectedPlace(place);
+      setTrackingIntentState("NAVIGATE");
       setFirstPersonMode(true);
       arrivedAnnouncedRef.current = false;
       lastAnnouncedRouteKeyRef.current = "";
@@ -673,14 +698,15 @@ export function useTuCaminoStore() {
   }, []);
 
   const openShareCodeOrLink = useCallback(
-    (rawInput: string) => {
+    (rawInput: string, intentOverride?: TrackingIntent) => {
       unlockVoiceAudio();
       void requestCompassPermission();
-      if (!myLocation) {
-        void requestLocationPermission();
-      }
       const normalized = normalizeCode(rawInput);
       if (normalized) {
+        const nextIntent = intentOverride ?? "FOLLOW_DOT";
+        if (nextIntent === "NAVIGATE" && !myLocation) {
+          void requestLocationPermission();
+        }
         setInputError(null);
         setSelectedPlace(null);
         setPlaceSuggestions([]);
@@ -688,7 +714,8 @@ export function useTuCaminoStore() {
         lastTrackedSeqRef.current = 0;
         arrivedAnnouncedRef.current = false;
         lastAnnouncedRouteKeyRef.current = "";
-        setFirstPersonMode(true);
+        setTrackingIntentState(nextIntent);
+        setFirstPersonMode(nextIntent === "NAVIGATE");
         if (normalized === activeCode) {
           setActiveCode(null);
           window.setTimeout(() => setActiveCode(normalized), 0);
@@ -800,6 +827,7 @@ export function useTuCaminoStore() {
     tracking: {
       activeCode,
       trackedBeacon,
+      trackingIntent,
       isLoading: isTrackingLoading,
       error: trackingError,
       showUpdatedBanner,
@@ -820,6 +848,7 @@ export function useTuCaminoStore() {
     dismissGpsError: () => setGpsError(null),
     toggleFirstPersonMode,
     toggleVoiceEnabled,
+    setTrackingIntent,
     updateHostAlias,
     setEcoMode,
     setOfflineMapCacheOnly,
